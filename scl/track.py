@@ -10,7 +10,8 @@ from . import store
 RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
 RE_WAITING = re.compile(
     r"Do you want to |❯\s*1\.\s*Yes|\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)"
-    r"|Enter to (select|confirm)|waiting for your (input|approval)", re.I)
+    r"|Enter to (select|confirm)|waiting for your (input|approval)"
+    r"|Would you like to |›\s*1\.\s*Yes|enter confirm · esc", re.I)
 RE_LIMIT = re.compile(
     r"hit your (\w+ )?limit|usage limit reached|limit reached\s*\S?\s*resets"
     r"|out of extra usage|limit will reset|reached your usage limit", re.I)
@@ -28,9 +29,13 @@ def limit(text):
     return bool(RE_LIMIT.search(text))
 
 
-def clean_title(t):
+def clean_title(t, cwd=""):
     t = re.sub(r"^[^\w/~\[(]+", "", t or "").strip()
-    if not t or t.lower() in ("claude", "claude code") or t == socket.gethostname():
+    folder = os.path.basename(cwd.rstrip("/"))
+    if folder and t.endswith(" | " + folder):  # Codex: "<title> | <folder>"
+        t = t[:-len(folder) - 3].strip()
+    if (not t or t.lower() in ("claude", "claude code", "codex", "openai codex")
+            or t == socket.gethostname() or t == folder):
         return ""
     return t
 
@@ -46,11 +51,15 @@ def follow(r, p):
                 r["cwd"] = p["path"]
                 r["title"] = name if auto else r["title"]
         return
-    # Claude chats take Claude's own title once; others follow theirs.
+    # Agent chats take the agent's own title once; others follow theirs.
     if r["tsrc"] in ("auto", "prompt"):
-        t = clean_title(p["title"])[:80]
-        echo = r["tsrc"] == "prompt" and t.startswith(r["title"][:20])
+        agent = r["kind"] in store.AGENTS
+        t = clean_title(p["title"], p["path"] if r["kind"] == "codex" else "")[:80]
+        echo = r["tsrc"] == "prompt" and t.rstrip(".…").lower().startswith(
+            r["title"][:20].lower())
+        if agent and t.endswith(("...", "…")):
+            echo = True  # a cut-off line is the prompt being echoed, not a title
         if t and t != r["title"] and not echo:
-            src = "agent" if r["kind"] == "claude" else "auto"
+            src = "agent" if agent else "auto"
             store.update(r["id"], title=t, tsrc=src)
             r["title"], r["tsrc"] = t, src

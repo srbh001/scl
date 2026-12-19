@@ -19,8 +19,22 @@ DEFAULT_DIR = Path("~/.claude").expanduser()
 # prompt (first message), agent (Claude named it), user (renamed by hand).
 FIELDS = ["id", "project", "account", "kind", "title", "tsrc", "cwd", "host",
           "sid", "created", "updated", "state", "flags"]
-DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34",
-            "auto_update": "on", "ask_flags": "on"}
+DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "codex_cmd": "codex",
+            "sidebar_width": "34", "auto_update": "on", "ask_flags": "on"}
+# The agents a chat can run. A row's `kind` is one of these, or shell / ssh /
+# remote. Each account belongs to one agent.
+AGENTS = ("claude", "codex")
+AGENT_DIR = {"claude": "~/.claude", "codex": "~/.codex"}
+PRESETS = HOME / "presets.tsv"
+ENV = HOME / "env"
+ACCOUNTS_HEAD = ("# name\tconfig_dir\tagent   (one login per line; agent is claude "
+                 "or codex, claude if left out)\n")
+PRESETS_HEAD = ("# name\twhere\tflags   (named flags, offered when a chat starts. `where` is "
+                "an agent, claude or codex, or one account's name; an account's line wins)\n")
+FORGOTTEN = HOME / "forgotten"
+PRESETS_SEED = [("yolo", "claude", "--dangerously-skip-permissions"),
+                ("plan", "claude", "--permission-mode plan"),
+                ("yolo", "codex", "--dangerously-bypass-approvals-and-sandbox")]
 
 
 def private():
@@ -49,8 +63,17 @@ def init():
                 rows.append(f"{n}\t{d}")
         if not rows:
             rows = ["claude1\t~/.claude"]
-        ACCOUNTS.write_text("# name\tconfig_dir   (one Claude login per line)\n"
-                            + "\n".join(rows) + "\n")
+        ACCOUNTS.write_text(ACCOUNTS_HEAD + "\n".join(rows) + "\n")
+    if not state("codex_seen") and (Path(AGENT_DIR["codex"]).expanduser()
+                                    / "auth.json").exists():
+        # once: a Codex login on this machine becomes an account
+        set_state("codex_seen", "1")
+        if "codex" not in agents().values():
+            name = "codex" if "codex" not in accounts() else "codex1"
+            add_account(name, AGENT_DIR["codex"], "codex")
+    if not PRESETS.exists():
+        PRESETS.write_text(PRESETS_HEAD + "".join(
+            f"{n}\t{a}\t{f}\n" for n, a, f in PRESETS_SEED))
     if not CONFIG.exists():
         CONFIG.write_text("# scl settings, key=value\n"
                           + "".join(f"# {k}={v}\n" for k, v in DEFAULTS.items()))
@@ -69,26 +92,175 @@ def config():
     return cfg
 
 
-def accounts():
-    """Ordered {name: config_dir Path}."""
-    out = {}
+def _accounts():
+    """[(name, config_dir Path, agent)] in file order."""
+    out = []
     try:
         for line in ACCOUNTS.read_text().splitlines():
             if line.strip() and not line.startswith("#"):
                 p = line.split("\t") if "\t" in line else line.split()
                 if len(p) >= 2:
-                    out[p[0].strip()] = Path(p[1].strip()).expanduser()
+                    agent = p[2].strip() if len(p) > 2 else ""
+                    out.append((p[0].strip(), Path(p[1].strip()).expanduser(),
+                                agent if agent in AGENTS else "claude"))
     except OSError:
         pass
-    return out or {"claude1": DEFAULT_DIR}
+    return out or [("claude1", DEFAULT_DIR, "claude")]
 
 
-def add_account(name, directory):
-    init()
-    acc = accounts()
-    acc[name] = Path(directory).expanduser()
-    ACCOUNTS.write_text("# name\tconfig_dir   (one Claude login per line)\n"
-                        + "".join(f"{n}\t{d}\n" for n, d in acc.items()))
+def accounts():
+    """Ordered {name: config_dir Path}."""
+    return {n: d for n, d, _ in _accounts()}
+
+
+def agents():
+    """{account name: agent}"""
+    return {n: a for n, _, a in _accounts()}
+
+
+def agent_of(account):
+    return agents().get(account, "claude")
+
+
+def add_account(name, directory, agent="claude"):
+    private()
+    rows = [r for r in _accounts() if r[0] != name] if ACCOUNTS.exists() else []
+    rows.append((name, Path(directory).expanduser(), agent))
+    _save_accounts(rows)
+
+
+def _save_accounts(rows):
+    home = str(Path.home())
+    ACCOUNTS.write_text(ACCOUNTS_HEAD + "".join(
+        f"{n}\t{'~' + str(d)[len(home):] if str(d).startswith(home) else d}\t{a}\n"
+        for n, d, a in rows))
+
+
+def remove_account(name):
+    rows = [r for r in _accounts() if r[0] != name]
+    _save_accounts(rows)
+    try:
+        env_file(name).unlink()
+    except OSError:
+        pass
+
+
+def env_file(account):
+    """Extra environment for one account (an API key, a base URL, a model):
+    KEY=VALUE lines. This is how a Claude account points at another provider."""
+    return ENV / account
+
+
+def account_env(account):
+    out = {}
+    try:
+        for line in env_file(account).read_text().splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            k, eq, v = line.partition("=")
+            if eq and k and not k.startswith("#") and k.replace("_", "a").isalnum():
+                if len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
+                    v = v[1:-1]
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def set_account_env(account, env):
+    private()
+    ENV.mkdir(mode=0o700, exist_ok=True)
+    f = env_file(account)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("".join(f"{k}={v}\n" for k, v in env.items()))
+    os.chmod(f, 0o600)
+
+
+# -- named flag presets ------------------------------------------------------
+# One name, e.g. yolo, can mean different flags for each agent, and again for
+# one account (a DeepSeek account is Claude Code, but may want its own).
+
+def _presets():
+    """[(name, where, flags)] in file order; where = agent or account name."""
+    out = []
+    try:
+        for line in PRESETS.read_text().splitlines():
+            p = line.split("\t")
+            if len(p) >= 3 and not line.startswith("#") and p[0] and p[1]:
+                out.append((p[0].strip(), p[1].strip(), p[2].strip()))
+    except OSError:
+        pass
+    return out
+
+
+def presets(account):
+    """What each preset name means for this account, as an ordered
+    [(name, flags, for_all)]. `for_all` names work with every agent and come
+    first."""
+    agent, rows = agent_of(account), _presets()
+    mine, has = {}, {}
+    for n, where, f in rows:
+        if where in AGENTS:
+            has.setdefault(n, set()).add(where)
+            if where == agent:
+                mine.setdefault(n, f)
+    for n, where, f in rows:
+        if where == account and where not in AGENTS:
+            mine[n] = f
+    out = [(n, f, has.get(n, set()) >= set(AGENTS)) for n, f in mine.items()]
+    return sorted(out, key=lambda x: not x[2])
+
+
+def set_preset(name, where, flags):
+    """Save what a preset means for an agent or account; empty removes it."""
+    private()
+    rows = [r for r in _presets() if (r[0], r[1]) != (name, where)]
+    if flags:
+        rows.append((clean(name), clean(where), clean(flags)))
+    order = []
+    for r in rows:  # keep one name's lines together
+        if r[0] not in order:
+            order.append(r[0])
+    rows.sort(key=lambda r: order.index(r[0]))
+    PRESETS.write_text(PRESETS_HEAD + "".join(f"{n}\t{a}\t{f}\n" for n, a, f in rows))
+
+
+def expand_flags(text, account):
+    """Turn leading @names into what they mean for this account. (flags, error)"""
+    words = (text or "").split()
+    known = {n: f for n, f, _ in presets(account)}
+    out = []
+    while words and words[0].startswith("@"):
+        name = words.pop(0)[1:]
+        if name not in known:
+            return "", f"no preset @{name} for {account} (see: scl presets)"
+        out.append(known[name])
+    return " ".join(out + words), ""
+
+
+def recent_flags(agent, add=None):
+    """Flags typed by hand lately, newest first; `add` puts one on top."""
+    old = [x for x in state(f"recent_{agent}").split("\t") if x]
+    if add:
+        old = ([clean(add)] + [x for x in old if x != clean(add)])[:5]
+        set_state(f"recent_{agent}", "\t".join(old), raw=True)
+    return old
+
+
+def forget(sid):
+    """Remember that a conversation was deleted here, so import skips it."""
+    if sid:
+        with open(FORGOTTEN, "a") as f:
+            f.write(clean(sid) + "\n")
+
+
+def forgotten():
+    try:
+        return set(FORGOTTEN.read_text().split())
+    except OSError:
+        return set()
 
 
 def project_of(cwd):
@@ -112,20 +284,25 @@ def state(key, default=""):
     return default
 
 
-def set_state(key, value):
+def set_state(key, value, raw=False):
     lines = []
     try:
         lines = [l for l in (HOME / "state").read_text().splitlines()
                  if not l.startswith(key + "=")]
     except OSError:
         pass
-    (HOME / "state").write_text("\n".join(lines + [f"{key}={clean(value)}"]) + "\n")
+    value = value.replace("\n", " ") if raw else clean(value)
+    (HOME / "state").write_text("\n".join(lines + [f"{key}={value}"]) + "\n")
 
 
-def default_account():
-    accs = list(accounts())
+def default_account(agent=None):
+    """The account new chats use; with `agent`, the first one of that agent
+    unless the remembered account already is one."""
+    rows = [(n, a) for n, _, a in _accounts() if agent in (None, a)]
+    if not rows:
+        return ""
     a = state("account")
-    return a if a in accs else accs[0]
+    return a if a in [n for n, _ in rows] else rows[0][0]
 
 
 def clean(v):

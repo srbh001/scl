@@ -20,29 +20,35 @@ Chats
   1-9         open the nth chat
   click       open a chat
 New
-  n           Claude chat in this project
-  N           Claude chat in a folder you pick
-  R           Claude chat on a remote machine
+  n           agent chat in this project
+  N           agent chat in a folder you pick
+  R           chat on a remote machine
   t           terminal tab here
-  c           start Claude in that terminal
+  c           start the agent in that terminal
   S           plain ssh tab
 This chat
   r           rename
   a           move to another account
   m           move to another project
-  d           close (remote: hide here)
-  x           close (remote: stop it there)
+  d           close it; a closed one is deleted
+  D           delete: close and drop in one go
+  x           like d, but stops a remote chat
+              (d only hides a remote one here)
+Several at once
+  v           start selecting, j k extend
+  d D x m     apply to all selected
+  esc         stop selecting
 View
   /           filter, esc clears
   p  P        cycle projects / type one
   H           closed chats, enter resumes
-  A           account for new chats
+  A           account / agent for new chats
   q           quit, chats keep running
 From anywhere: {lead} then
   w           panel <-> chat
   j k         next / previous chat
   n t r       new chat / terminal / remote
-  c           Claude in this terminal
+  c           agent in this terminal
   a           switch account
   z           hide or show the panel
   [           scroll back
@@ -78,6 +84,7 @@ class Sidebar:
         self.miss = {}
         self.seen_at = {}  # id -> time of last status change
         self.sel = None
+        self.vanchor = None  # where a visual (v) selection started
         self.current = None
         self.focused = False
         self.filter = ""
@@ -108,6 +115,8 @@ class Sidebar:
     def poll(self):
         self.last_poll = time.time()
         self.rows = store.load()
+        # show a chat's flags by their preset name when they have one
+        self.flag_names = {f: "@" + n for n, _, f in store._presets()}
         self.plist = mux.panes()
         mux.fit_pool(self.win, self.pane, self.plist)
         bypane = {p["id"]: p for p in self.plist if p["id"]}
@@ -216,7 +225,7 @@ class Sidebar:
                 if row and row["state"] == "hidden":
                     continue
                 new = {"project": f"{name}:{project}", "cwd": cwd, "state": "open",
-                       "account": account if kind == "claude" else "terminal"}
+                       "account": account if kind in store.AGENTS else "terminal"}
                 if not row:
                     row = store.add(kind="remote", host=name, sid=rid, title=title,
                                     tsrc="auto", **new)
@@ -252,6 +261,8 @@ class Sidebar:
                                  else -int(r["updated"] or 0)))
         self.view = view
         ids = [r["id"] for r in view]
+        if self.vanchor not in ids:
+            self.vanchor = None
         if self.sel not in ids:
             self.sel = self.current if self.current in ids else (ids[0] if ids else None)
 
@@ -280,7 +291,7 @@ class Sidebar:
             mux.spawn(r)  # ssh in and attach; the remote resumes it if closed
             self.plist = None
         elif r["state"] != "open":
-            if r["kind"] == "claude" and not mux.transcript(r["account"], r["sid"]):
+            if r["kind"] in store.AGENTS and not mux.transcript(r["account"], r["sid"]):
                 self.say("no saved conversation - starting it fresh")
             mux.spawn(r)
             self.plist = None
@@ -327,21 +338,63 @@ class Sidebar:
         res = self.popup("folder", title, 18, 76, initial=start, host=host)
         return None if res is None else res[1]
 
-    def want_flags(self, kind, flags, again):
-        """Ask for extra claude flags before starting a chat. True = asked."""
+    def want_flags(self, kind, flags, again, account=None):
+        """Ask which flags a new chat gets. The menu lists the presets that
+        work with every agent first, then this account's own, then flags
+        typed lately; several can be ticked. True = asked (and `again` runs
+        with the answer)."""
         if kind != "claude" or flags is not None or self.cfg.get("ask_flags") == "off":
             return False
+        account = self.account if account is None else account
+        agent = store.agent_of(account)
+        known = store.presets(account)
+        recent = [r for r in store.recent_flags(agent)
+                  if r not in [f for _, f, _ in known]]
 
-        def done(v):
+        def typed(v, more=""):
+            name, eq, rest = v.partition("=")
+            saving = bool(eq) and name.isidentifier() and rest.strip()[:1] in ("-", "")
+            if saving:
+                v = rest.strip()     # name=--flags : keep them as a preset too
             try:
                 shlex.split(v)
             except ValueError:
                 return self.say("flags: unbalanced quote")
-            store.set_state("flags", v)
-            again(v)
+            if saving:
+                store.set_preset(name, agent, v)
+                self.say(f"saved preset {name} for {agent}" if v
+                         else f"removed preset {name}")
+            elif v:
+                store.recent_flags(agent, add=v)
+            store.set_state(f"preset_{agent}", name if saving and v else v)
+            again(f"{more} {v}".strip())
 
-        self.ask("flags: ", done, store.state("flags"),
-                 title="Claude flags (enter for none)")
+        def type_them(more=""):
+            self.ask("flags: ", lambda v: typed(v, more), "",
+                     title=f"{agent} flags  (name=--flags saves a preset)")
+
+        # (menu line, flags, what to remember as the last choice)
+        rows = [("none", "", "")]
+        rows += [(f"{n}\t{f}\t{'all' if every else ''}", f, n) for n, f, every in known]
+        rows += [(f"{r}\ttyped before", r, r) for r in recent]
+        rows += [("type flags…", None, "")]
+        if len(rows) == 2:
+            type_them()
+            return True
+        last = store.state(f"preset_{agent}")
+        start = next((i for i, r in enumerate(rows) if last and r[2] == last), 0)
+
+        def picked(marked, current):
+            take = [rows[i] for i in marked if rows[i][1]] or (
+                [rows[current]] if rows[current][1] else [])
+            flags = " ".join(r[1] for r in take)
+            if rows[current][1] is None:
+                return type_them(flags)
+            store.set_state(f"preset_{agent}", take[0][2] if take else "")
+            again(flags)
+
+        self.pick(f"Flags for the new {account or agent} chat", [r[0] for r in rows],
+                  picked, start, 70, multi=True)
         return True
 
     def create(self, kind="claude", cwd=None, host="", flags=None):
@@ -374,8 +427,9 @@ class Sidebar:
         self.poll()
 
     def create_remote(self, host, cwd, kind, flags=None):
+        # the other machine has its own accounts; its Claude presets are ours
         if self.want_flags(kind, flags,
-                           lambda v: self.create_remote(host, cwd, kind, v)):
+                           lambda v: self.create_remote(host, cwd, kind, v), ""):
             return
         args = ["new", "-d", cwd] + (["--shell"] if kind == "shell" else [])
         if flags:
@@ -424,13 +478,26 @@ class Sidebar:
         self.mode, self.prompt, self.buf = "input", prompt, initial
         self.on_done, self.live = on_done, live
 
-    def pick(self, title, items, on_pick, start=0):
-        res = self.popup("menu", title, len(items), 44, items=json.dumps(items),
-                         initial=start)
+    def pick(self, title, items, on_pick, start=0, width=44, multi=False):
+        """Menu. With `multi` several items can be ticked and on_pick gets
+        (ticked indexes, cursor index) instead of the item."""
+        res = self.popup("multi" if multi else "menu", title, len(items), width,
+                         items=json.dumps(items), initial=start)
         if res is not None:
-            if res[0] and res[1] in items:
+            if res[0] and multi:
+                try:
+                    d = json.loads(res[1])
+                    on_pick([i for i in d["marked"] if 0 <= i < len(items)],
+                            max(0, min(int(d["current"]), len(items) - 1)))
+                except (ValueError, KeyError, TypeError):
+                    pass
+            elif res[0] and res[1] in items:
                 on_pick(res[1])
             return
+        if multi:  # in the panel itself there is no ticking: one item
+            items = [x.split("\t")[0] for x in items]
+            once = on_pick
+            on_pick = lambda item: once([], items.index(item))
         self.mode, self.prompt, self.menu = "menu", title, items
         self.menu_i, self.on_pick = start, on_pick
 
@@ -457,7 +524,7 @@ class Sidebar:
             mux.show(r["id"], self.win, self.pane, True)
             return self.poll()
         if not p or r["kind"] != "shell":
-            return self.say("t opens a terminal, then c starts Claude in it")
+            return self.say("t opens a terminal, then c starts an agent in it")
         if p["cmd"] not in ("bash", "zsh", "fish", "sh", "dash"):
             return self.say(f"terminal is busy running {p['cmd']}")
         mux.tmux("send-keys", "-t", p["pane"],
@@ -477,7 +544,8 @@ class Sidebar:
             self.move(1)
         elif b & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED) and y in self.hit:
             self.sel = self.hit[y]
-            self.open(True)
+            if not self.vanchor:  # while selecting, a click extends the range
+                self.open(True)
 
     def do_switch(self, name):
         r = self.row()
@@ -491,21 +559,61 @@ class Sidebar:
             mux.show(r["id"], self.win, self.pane, False)
         self.poll()
 
-    def do_delete(self, stop=False):
+    def chosen(self):
+        """The rows an action applies to: the visual selection, or the one
+        under the cursor."""
+        ids = [r["id"] for r in self.view]
+        if self.vanchor in ids and self.sel in ids:
+            a, b = sorted((ids.index(self.vanchor), ids.index(self.sel)))
+            return self.view[a:b + 1]
         r = self.row()
-        if r["kind"] == "remote":
-            mux.drop_pane(r["id"])
-            if stop:  # really stop it on the remote
-                rc, _, err = remote.run(r["host"], ["close", r["sid"]], 30)
-                self.say(f"{r['host']}: {err or 'failed'}" if rc else "stopped")
-                store.update(r["id"], state="closed")
-            else:     # only forget it here; it keeps running over there
-                store.update(r["id"], state="hidden")
-                self.say("hidden here - still running on " + r["host"], 6)
-        elif r["state"] == "open":
-            mux.close_chat(r["id"])
-        else:
-            store.remove(r["id"])
+        return [r] if r else []
+
+    def delete(self, k):
+        """d: close what is open, drop what is closed. D: stop and drop in
+        one go. x: like d, but really stops a remote chat. Asks only when
+        something still running would be stopped."""
+        rows = self.chosen()
+        if not rows:
+            return
+        stops = [r for r in rows if r["state"] == "open" and (
+            r["kind"] != "remote" or k in "xD")]
+        go = lambda: self.delete_rows(rows, k)
+        if not stops:
+            return go()
+        what = (f"'{stops[0]['title'][:28]}'" if len(stops) == 1
+                else f"{len(stops)} running chats")
+        verb = "Delete" if k == "D" else "Stop" if stops[0]["kind"] == "remote" else "Close"
+        self.confirm(f"{verb} {what}?", go, f"{verb} chat" + ("s" if len(stops) > 1 else ""))
+
+    def delete_rows(self, rows, k):
+        n = {"closed": 0, "deleted": 0, "hidden": 0, "stopped": 0}
+        for r in rows:
+            if r["kind"] == "remote":
+                mux.drop_pane(r["id"])
+                if k in "xD" and r["state"] == "open":  # really stop it there
+                    rc, _, err = remote.run(r["host"], ["close", r["sid"]], 30)
+                    if rc:
+                        self.say(f"{r['host']}: {err or 'failed'}", 6)
+                        continue
+                    store.update(r["id"], state="closed")
+                    n["stopped"] += 1
+                else:  # only forget it here; it keeps running over there
+                    store.update(r["id"], state="hidden")
+                    n["hidden"] += 1
+                continue
+            was_open = r["state"] == "open"
+            if was_open:
+                mux.close_chat(r["id"])
+                n["closed"] += 1
+            if k == "D" or not was_open:
+                store.forget(r["sid"])  # so `scl import` leaves it out
+                store.remove(r["id"])
+                n["deleted"] += 1
+                n["closed"] -= was_open
+        self.vanchor = None
+        self.say(", ".join(f"{v} {w}" for w, v in n.items() if v)
+                 + (" (still running there)" if n["hidden"] else ""), 5)
         self.poll()
 
     def set_project(self, name):
@@ -592,7 +700,7 @@ class Sidebar:
         elif k == "n":
             self.create()
         elif k == "N":
-            path = self.choose_folder("New Claude chat", os.path.dirname(
+            path = self.choose_folder("New chat", os.path.dirname(
                 r["cwd"]) if r and r["kind"] != "remote" and r["cwd"] else self.cwd)
             if path:
                 self.create(cwd=path)
@@ -609,15 +717,10 @@ class Sidebar:
             self.ask("name: ", lambda v: v and (store.update(
                 r["id"], title=v, tsrc="user"), self.poll()), r["title"],
                 title="Rename chat")
-        elif k in ("d", "x") and r and r["kind"] == "remote":
-            if k == "d":
-                self.do_delete()
-            else:
-                self.confirm(f"Stop '{r['title'][:24]}' on {r['host']}?",
-                             lambda: self.do_delete(True), "Stop remote chat")
-        elif k in ("d", "x") and r:
-            what = "Close" if r["state"] == "open" else "Forget"
-            self.confirm(f"{what} '{r['title'][:30]}'?", self.do_delete, f"{what} chat")
+        elif k in ("v", "V") and r:
+            self.vanchor = None if self.vanchor else self.sel
+        elif k in ("d", "x", "D") and r:
+            self.delete(k)
         elif k == "a" and r and r["kind"] == "remote":
             ra = self.raccts.get(r["host"]) or []
             if r["account"] == "terminal" or not ra:
@@ -626,15 +729,24 @@ class Sidebar:
                 self.pick(f"Account on {r['host']}", ra, self.do_switch,
                           ra.index(r["account"]) if r["account"] in ra else 0)
         elif k == "a" and r:
-            if r["kind"] != "claude":
-                self.say("only Claude chats have an account")
+            kinds = store.agents()
+            same = [a for a in accs if kinds[a] == r["kind"]]
+            if r["kind"] not in store.AGENTS:
+                self.say("only agent chats have an account")
+            elif len(same) < 2:
+                self.say(f"no other {r['kind']} account (scl accounts adds one)", 6)
             else:
-                self.pick("Move chat to account", accs, self.do_switch,
-                          accs.index(r["account"]) if r["account"] in accs else 0)
+                self.pick("Move chat to account", same, self.do_switch,
+                          same.index(r["account"]) if r["account"] in same else 0)
         elif k == "A":
-            self.account = accs[(accs.index(self.account) + 1) % len(accs)]
-            store.set_state("account", self.account)
-            self.say(f"new chats use {self.account}")
+            def use(name):
+                self.account = name
+                store.set_state("account", name)
+                self.say(f"new chats use {name}")
+            if len(accs) <= 2:
+                use(accs[(accs.index(self.account) + 1) % len(accs)])
+            else:
+                self.pick("Account for new chats", accs, use, accs.index(self.account))
         elif k == "p":
             opts = [None] + self.projects()
             self.set_project(opts[(opts.index(self.project) + 1) % len(opts)
@@ -642,13 +754,22 @@ class Sidebar:
         elif k == "P":
             self.ask("project: ", self.set_project, title="Show project (empty = all)")
         elif k == "m" and r:
-            self.ask("move to project: ", lambda v: v and (store.update(
-                r["id"], project=v), self.poll()), title="Move chat to project")
+            rows = self.chosen()
+
+            def move(v):
+                for x in rows if v else []:
+                    store.update(x["id"], project=v)
+                self.vanchor = None
+                self.poll()
+            self.ask("move to project: ", move, title="Move chat to project" if len(
+                rows) == 1 else f"Move {len(rows)} chats to project")
         elif k == "/":
             def live(v):
                 self.filter = v
                 self.rebuild()
             self.ask("/", live, self.filter, live=True)
+        elif k == "\x1b" and self.vanchor:
+            self.vanchor = None
         elif k == "\x1b":
             self.filter = ""
             self.rebuild()
@@ -673,6 +794,12 @@ class Sidebar:
             except curses.error:
                 pass
         return x + len(s)
+
+    def flag_text(self, flags):
+        """A chat's flags, with the parts that are presets shown as @name."""
+        for f in sorted(self.flag_names, key=len, reverse=True):
+            flags = flags.replace(f, self.flag_names[f])
+        return flags
 
     def bullet(self, r, bg=""):
         T = theme.c
@@ -728,6 +855,7 @@ class Sidebar:
         start = max(0, min(i - room // 2, len(lines) - room))
         words = {"working": ("working", "cyan"), "done": ("finished", "green"),
                  "waiting": ("asking you", "yellow"), "limit": ("limit reached", "red")}
+        picked = {r["id"] for r in self.chosen()} if self.vanchor else set()
         for y, item in enumerate(lines[start:start + room]):
             if isinstance(item, str):
                 x = self.put(top + y, 1, "▾ " + item[:w - 4], T("magenta") | B)
@@ -735,12 +863,14 @@ class Sidebar:
                     self.put(top + y, min(w - 8, x + 1), "offline", T("red"))
                 continue
             r, part = item
-            bg = "sel" if r["id"] == self.sel else ""
+            bg = "sel" if r["id"] == self.sel or r["id"] in picked else ""
             self.hit[top + y] = r["id"]
             closed = r["state"] != "open"
             st = "closed" if closed else self.status.get(r["id"], "idle")
             self.put(top + y, 0, " " * w, T("fg", bg))
-            if r["id"] == self.current:
+            if r["id"] in picked:
+                self.put(top + y, 0, "┃", T("magenta", bg) | B)
+            elif r["id"] == self.current:
                 self.put(top + y, 0, "▌", T("blue", bg))
             if part == 0:
                 b, battr = self.bullet(r, bg)
@@ -752,13 +882,13 @@ class Sidebar:
                          | (B if st in ("done", "waiting") or bg else 0))
                 continue
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
-            who = r["account"] if r["kind"] in ("claude", "remote") else (
+            who = r["account"] if r["kind"] in (*store.AGENTS, "remote") else (
                 "terminal" if r["kind"] == "shell" else "ssh")
             folder = os.path.basename(r["cwd"].rstrip("/"))
             word, colour = words.get(st, ("closed" if closed else "", "soft"))
             bits = [(who, "soft"), (age(when), "soft"), (word, colour),
                     (folder if folder != r["project"].rpartition(":")[2] else "", "soft"),
-                    (r.get("flags", ""), "magenta")]
+                    (self.flag_text(r.get("flags", "")), "magenta")]
             x = 4
             for text, colour in bits:
                 if text and x < w - 2:
@@ -787,6 +917,12 @@ class Sidebar:
         elif self.mode == "confirm":
             self.put(h - 2, 1, self.prompt, T("yellow") | B)
         else:
+            if self.vanchor:
+                x = self.put(h - 2, 1, f"VISUAL {len(picked)}", T("magenta") | B)
+                self.hints(h - 1, [("d", "close"), ("D", "delete"), ("m", "move"),
+                                   ("esc", "")])
+                scr.refresh()
+                return
             if time.time() < self.msg_until:
                 self.put(h - 2, 1, self.msg, T("yellow"))
             elif self.filter or self.history:

@@ -9,6 +9,8 @@ chats with a status bullet; the right pane is the chat you picked. Chats keep
 running when you look at another one or quit the panel.
 
 Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
+Codex chats need `codex`; DeepSeek chats run through `claude` with a DeepSeek
+API key.
 
 ## Install
 
@@ -22,17 +24,19 @@ Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
     scl -a claude2         # new chats start on the claude2 login
     scl ls [-p PROJECT] [-a]   # list chats (-a includes closed ones)
     scl resume [-p PROJECT] [ID]   # list closed chats, or reopen one
-    scl import             # add past Claude conversations as closed chats
-    scl accounts           # show logins; `scl accounts NAME DIR` adds one
+    scl import             # add past Claude and Codex conversations as closed chats
+    scl accounts           # show logins; `scl accounts NAME DIR [codex]` adds one
+    scl deepseek           # add an account that runs Claude Code on DeepSeek
+    scl presets            # named flags, one name for every agent (see below)
     scl update             # git pull here, then push the same code to every remote
     scl kill-server        # stop every chat
 
 ### Keys
 
 In the panel: `j`/`k` or the mouse wheel move, `enter` or a click opens, `n`
-new Claude chat in the same folder, `N` new chat in a directory, `t` terminal
-tab, `c` start Claude in that terminal, `S` ssh, `r` rename, `d` close, `a` move the chat to
-another account, `A` account for new chats, `p`/`P` project filter, `m` move
+new chat in the same folder, `N` new chat in a directory, `t` terminal
+tab, `c` start the agent in that terminal, `S` ssh, `r` rename, `d` close, `D` delete, `v` select several, `a` move the chat to
+another account, `A` account for new chats (Claude, Codex, DeepSeek), `p`/`P` project filter, `m` move
 the chat to a project, `/` filter, `H` closed chats, `?` help, `q` quit.
 
 From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
@@ -44,16 +48,57 @@ A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
 directory, which is how a new project appears.
 
-Starting a Claude chat (`n`, `N`, `R`) asks for extra `claude` flags first, for
-example `--dangerously-skip-permissions` or `--model opus`. The box is
-prefilled with what you typed last time; `enter` starts the chat, `ctrl-u`
-clears the box. The flags are kept with the chat, so they still apply when it
-is resumed or moved to another account. Set `ask_flags=off` in `~/.scl/config`
-to skip the question. Flags that should apply to every chat can go in
-`claude_cmd` there instead.
+Starting a chat (`n`, `N`, `R`) first asks which flags it gets, as a menu:
+
+- `none`
+- your named presets: first the ones that work with every agent (highlighted),
+  then the ones only this account's agent has
+- flags you typed by hand lately
+- `type flags…`
+
+`enter` takes the line you are on (it starts on the one you used last) and a
+number key picks directly. `space` ticks several lines to combine them, and
+`type flags…` adds typed flags to whatever is ticked.
+
+A preset is one name that means the right thing for each agent, and for a
+single account when that account needs its own:
+
+    scl presets yolo claude=--dangerously-skip-permissions \
+                     codex=--dangerously-bypass-approvals-and-sandbox \
+                     deepseek='--dangerously-skip-permissions --model deepseek-v4-pro'
+    scl presets fast --model haiku          # for Claude accounts only
+    scl presets -a codex low -c model_reasoning_effort=low
+    scl presets rm fast
+
+`yolo` then starts a Claude, Codex or DeepSeek chat without permission prompts,
+whichever account is selected. scl starts with `yolo` (Claude and Codex) and
+`plan` (Claude). They live in `~/.scl/presets.tsv`: name, where (an agent or
+an account), flags. In the menu, typing `fast=--model haiku` under
+`type flags…` also saves a preset. Presets work outside the menu as
+`scl new --flags=@yolo` and `scl claude @yolo`.
+
+The flags are kept with the chat, so they still apply when it is resumed or
+moved to another account; the row shows them as `@yolo`. Set `ask_flags=off`
+in `~/.scl/config` to skip the question. Flags that should apply to every chat
+can go in `claude_cmd` or `codex_cmd` there instead.
+
+### Closing and deleting
+
+- `d` closes a running chat (it asks first). On a chat that is already closed
+  it deletes the row at once.
+- `D` deletes a chat in one go: closes it if it is running and drops the row.
+- `v` starts selecting; `j`/`k` (or a click) extend the selection, and `d`,
+  `D`, `x` or `m` (move to a project) then apply to all of it. `esc` stops.
+- For a chat on a remote machine `d` only hides it here; `x` or `D` stops it
+  there.
+
+Deleting only removes the chat from scl. The conversation stays in Claude's or
+Codex's own history. `scl import` leaves out what you deleted;
+`scl import --all` brings it back. `scl import -a codex` imports one agent or
+account only.
 
 A terminal tab is a normal shell. `cd` wherever you like, then leader `c` (or
-type `scl claude`) starts Claude there with full tracking; the tab moves to
+type `scl claude`, or `scl codex`) starts the agent there with full tracking; the tab moves to
 that folder's project. When Claude exits you are back at the shell and the
 conversation is kept as a closed chat.
 
@@ -80,7 +125,8 @@ chat?", the key list) appears as a float in the middle of the window. Only the
 type. With tmux 3.3 or newer the floats have rounded borders; on 3.2 they use
 tmux's plain frame.
 
-Change the leader, panel width or the claude command in `~/.scl/config`.
+Change the leader, panel width or the claude and codex commands in
+`~/.scl/config`.
 
 ### Bullets
 
@@ -98,12 +144,14 @@ Change the leader, panel width or the claude command in `~/.scl/config`.
   chat is a pane; opening a chat swaps its pane into the right-hand slot.
 - Local Claude chats report status through Claude Code hooks, passed with
   `--settings ~/.scl/hooks-settings.json`. Your own settings are not edited.
+- Codex chats report through Codex's hooks in the same way, passed with `-c`
+  on its command line.
 - Every chat's screen is also read once a second. That is what makes shell and
   ssh chats work: an agent running on a remote machine still draws "esc to
   interrupt" or a permission prompt in the local pane, and sets the pane title,
   so nothing has to be installed on the remote.
 - `~/.scl/sessions.tsv` has one row per chat: id, project, account, kind, title,
-  directory, Claude session id, timestamps, open/closed. Closed chats stay
+  directory, session id, timestamps, open/closed. Closed chats stay
   there so they can be resumed.
 
 ## Other machines
@@ -140,9 +188,34 @@ exact exchange is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Accounts
 
-`~/.scl/accounts.tsv` maps a name to a Claude config directory. Each one is a
-normal `claude` login made with `CLAUDE_CONFIG_DIR=<dir> claude`, which is the
-way Claude Code documents running several accounts side by side.
+`~/.scl/accounts.tsv` has one login per line: a name, a config directory and
+the agent (`claude` or `codex`). `A` in the panel picks the account new chats
+use, and the account decides which agent runs.
+
+- **Claude.** Each one is a normal `claude` login made with
+  `CLAUDE_CONFIG_DIR=<dir> claude`, which is the way Claude Code documents
+  running several accounts side by side. `scl accounts work ~/.claude-work`
+  adds it.
+- **Codex.** A Codex login in `~/.codex` is added by itself as `codex`. More
+  logins are `CODEX_HOME=<dir> codex login`, then
+  `scl accounts codex2 <dir> codex`. The first time a Codex account starts
+  under scl, Codex shows "Hooks need review": choose "Trust all and continue",
+  once per login. Those hooks only tell scl when Codex starts, works, asks and
+  finishes. If you decline, the chat still works and scl reads its state off
+  the screen, but it cannot be resumed from scl.
+- **DeepSeek.** `scl deepseek` asks for your DeepSeek API key and adds an
+  account named `deepseek`. Its chats are Claude Code talking to DeepSeek's
+  Anthropic-compatible API, with the variables DeepSeek's guide gives. The key
+  and model names live in `~/.scl/env/deepseek`, readable only by you; edit
+  that file to change models.
+- **Any other provider with an Anthropic-compatible API** works the same way:
+  `scl accounts NAME DIR`, then put `KEY=VALUE` lines (`ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, ...) in `~/.scl/env/NAME` and
+  `chmod 600` it.
+
+A chat can move between accounts of the same agent only, so a Claude chat can
+go to another Claude login or to DeepSeek, and a Codex chat to another Codex
+login.
 
 `a` restarts the selected chat under another login with `--resume`. Claude Code
 then shows "This session belongs to another account"; choose "Copy to ... and
@@ -169,8 +242,12 @@ MIT, see [LICENSE](LICENSE).
 - `~/.scl` is kept readable and writable by its owner only. It holds the hook
   command Claude Code runs, the tmux config, chat titles and ssh connection
   sockets.
-- scl never reads Claude credentials. `scl accounts` reads only the login email
-  from each config directory.
+- scl never reads Claude or Codex credentials. `scl accounts` reads only the
+  login email from a Claude config directory and whether a Codex one has a
+  login.
+- An API key given to `scl deepseek` is stored in `~/.scl/env/<account>`
+  (mode 600) in plain text. It is handed to the agent through its environment,
+  not on a command line, and is never sent to another machine.
 - Hooks record a status and the first 60 characters of a chat's first prompt
   (as a provisional title). Replies are not stored.
 - What a remote sends back is treated as untrusted: ids, statuses and account

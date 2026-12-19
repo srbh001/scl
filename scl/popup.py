@@ -131,30 +131,55 @@ class Input(Box):
 
 
 class Menu(Box):
-    def run(self, items, i):
+    """Pick from a list. An item may be "label\\tnote\\ttag": the note is
+    drawn dim beside the label, and tag "all" highlights the label. With
+    `multi`, space ticks several and the answer is JSON: what was ticked and
+    where the cursor was."""
+
+    def run(self, items, i, multi=False):
         i = max(0, min(i, len(items) - 1))
+        marked = set()
         while True:
             y, x, h, w = self.frame()
             start = max(0, min(i - h // 2, len(items) - h))
             for n, item in enumerate(items[start:start + h]):
                 j = start + n
+                label, note, tag = (item.split("\t") + ["", ""])[:3]
                 bg = "fsel" if j == i else "float"
                 self.put(y + n, x - 1, " " * (w + 2), theme.c("fg", bg))
                 self.put(y + n, x, f"{j + 1}" if j < 9 else " ", theme.c("blue", bg))
-                self.put(y + n, x + 2, item[:w - 3],
-                         theme.c("fg", bg) | (curses.A_BOLD if j == i else 0))
+                col = x + 2
+                if multi:
+                    self.put(y + n, col, "✓" if j in marked else "·",
+                             theme.c("green" if j in marked else "faint", bg))
+                    col += 2
+                self.put(y + n, col, label[:max(0, w - col + x)],
+                         theme.c("cyan" if tag == "all" else "fg", bg)
+                         | (curses.A_BOLD if j == i or tag == "all" else 0))
+                at = col + max(len(label) + 2, 9)
+                if note and at < x + w - 4:
+                    self.put(y + n, at, note[:x + w - at], theme.c("soft", bg))
             self.scr.refresh()
             k = self.key()
+            pick = None
             if k in ("\x1b", "q"):
                 return None
             if k in ENTER or k == "l":
-                return items[i]
-            if k in ("j", curses.KEY_DOWN, "\x0e"):
+                pick = i
+            elif k in ("j", curses.KEY_DOWN, "\x0e"):
                 i = (i + 1) % len(items)
             elif k in ("k", curses.KEY_UP, "\x10"):
                 i = (i - 1) % len(items)
+            elif k == " " and multi:
+                marked ^= {i}
+                i = min(i + 1, len(items) - 1)
             elif isinstance(k, str) and k.isdigit() and 1 <= int(k) <= len(items):
-                return items[int(k) - 1]
+                pick = int(k) - 1
+                marked = set()   # a number means: just this one
+            if pick is not None:
+                if multi:
+                    return json.dumps({"marked": sorted(marked), "current": pick})
+                return items[pick]
 
 
 class Confirm(Box):
@@ -179,6 +204,8 @@ class Text(Box):
             for n, line in enumerate(lines[top:top + h]):
                 head = not line.startswith("  ")
                 key, _, rest = line.strip().partition("  ")
+                if line.startswith(" " * 8):  # a description that runs on
+                    key, rest = "", line
                 if head:
                     self.put(y + n, x, line.strip()[:w],
                              theme.c("magenta", "float") | curses.A_BOLD)
@@ -293,6 +320,7 @@ class Folder(Box):
 
 
 HINTS = {"input": "enter ok · esc cancel", "menu": "↑↓ · enter pick · esc cancel",
+         "multi": "space tick several · enter start · esc cancel",
          "confirm": "y yes · n no", "text": "any key closes",
          "folder": "type to filter · enter open/choose · ⌫ up · esc cancel"}
 
@@ -309,8 +337,9 @@ def run(a):
         args = (scr, a.title, a.hint or HINTS[a.kind], a.border == "1")
         if a.kind == "input":
             result = Input(*args).run(a.initial)
-        elif a.kind == "menu":
-            result = Menu(*args).run(json.loads(a.items), int(a.initial or 0))
+        elif a.kind in ("menu", "multi"):
+            result = Menu(*args).run(json.loads(a.items), int(a.initial or 0),
+                                     a.kind == "multi")
         elif a.kind == "confirm":
             result = Confirm(*args).run(a.initial)
         elif a.kind == "text":

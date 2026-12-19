@@ -25,6 +25,10 @@ HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse",
 # The rest are rare and stay ordered. (After a tool runs, "working" comes back
 # from reading the screen, which is why PostToolUse is not hooked.)
 BACKGROUND = {"UserPromptSubmit", "PreToolUse"}
+# Codex takes the same hooks, given on its command line. It asks once per
+# login whether to trust them.
+CODEX_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse",
+                "PermissionRequest", "Stop", "SessionEnd"]
 # variables of a surrounding Claude session that must not leak into chats
 SCRUB = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID",
          "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID", "CLAUDE_EFFORT",
@@ -299,45 +303,87 @@ def account_dir(name):
 
 
 def transcript(acct, sid):
-    if not sid:
+    """The saved conversation file of a session, if this account has it."""
+    if not sid or any(c in sid for c in "*?[/"):
         return None
-    hits = glob.glob(str(account_dir(acct) / "projects" / "*" / f"{sid}.jsonl"))
+    d = account_dir(acct)
+    if store.agent_of(acct) == "codex":
+        hits = glob.glob(str(d / "sessions" / "*" / "*" / "*" / f"rollout-*{sid}.jsonl"))
+    else:
+        hits = glob.glob(str(d / "projects" / "*" / f"{sid}.jsonl"))
     return hits[0] if hits else None
 
 
 def split_flags(text):
-    """Extra claude flags typed for one chat; [] if they do not parse."""
+    """Extra agent flags typed for one chat; [] if they do not parse."""
     try:
         return shlex.split(text or "")
     except ValueError:
         return []
 
 
-def claude_cmd(row, resume, session=True):
-    cfg = store.config()
+def _env(row, var, default_dir):
+    """`env ...` prefix: no leaked session variables, this account's login."""
     d = account_dir(row["account"])
     cmd = ["env"]
     for v in SCRUB:
         cmd += ["-u", v]
-    if d.resolve() == store.DEFAULT_DIR.resolve():
-        cmd += ["-u", "CLAUDE_CONFIG_DIR"]  # the default login must stay unset
+    if d.resolve() == Path(default_dir).expanduser().resolve():
+        cmd += ["-u", var]  # the default login must stay unset
     else:
-        cmd.append(f"CLAUDE_CONFIG_DIR={d}")
-    cmd += [f"SCL_ID={row['id']}", f"SCL_HOME={store.HOME}",
-            *shlex.split(cfg["claude_cmd"]), *split_flags(row.get("flags", "")),
+        cmd.append(f"{var}={d}")
+    cmd += [f"SCL_ID={row['id']}", f"SCL_HOME={store.HOME}"]
+    if store.env_file(row["account"]).exists():
+        # the account's own variables (an API key) are read from its file by
+        # `scl _exec`, so they never show up on a command line
+        cmd += [SCL_BIN, "_exec", row["account"], "--"]
+    return cmd
+
+
+def claude_cmd(row, resume, session=True):
+    cfg = store.config()
+    cmd = _env(row, "CLAUDE_CONFIG_DIR", store.DEFAULT_DIR)
+    cmd += [*shlex.split(cfg["claude_cmd"]), *split_flags(row.get("flags", "")),
             "--settings", str(store.HOOKS)]
     if session:
         cmd += ["--resume", row["sid"]] if resume else ["--session-id", row["sid"]]
     return shlex.join(cmd)
 
 
+def codex_hooks():
+    """-c overrides that make Codex report to `scl hook`."""
+    out = []
+    for ev in CODEX_EVENTS:
+        h = f'type="command",command={json.dumps(SCL_BIN + " hook")},timeout=5'
+        if ev in BACKGROUND:
+            h += ",async=true"
+        out += ["-c", f"hooks.{ev}=[{{hooks=[{{{h}}}]}}]"]
+    return out
+
+
+def codex_cmd(row, resume, session=True):
+    cfg = store.config()
+    cmd = _env(row, "CODEX_HOME", store.AGENT_DIR["codex"])
+    cmd += shlex.split(cfg["codex_cmd"])
+    if session and resume:
+        cmd += ["resume", row["sid"]]
+    cmd += [*split_flags(row.get("flags", "")), *codex_hooks()]
+    return shlex.join(cmd)
+
+
+def agent_cmd(row, resume, session=True):
+    return (codex_cmd if row["kind"] == "codex" else claude_cmd)(row, resume, session)
+
+
 def _command(row):
     """(shell command or None, row) for starting or restarting a chat."""
-    if row["kind"] == "claude":
+    if row["kind"] in store.AGENTS:
         resume = bool(transcript(row["account"], row["sid"]))
         if not resume:
-            row = store.update(row["id"], sid=str(uuid.uuid4()))
-        return claude_cmd(row, resume), row
+            # Claude is told its new session id; Codex reports its own (hook)
+            row = store.update(row["id"], sid=str(uuid.uuid4())
+                               if row["kind"] == "claude" else "")
+        return agent_cmd(row, resume), row
     if row["kind"] == "remote":  # a chat on another machine: attach to it
         return remote.attach_cmd(row["host"], row["sid"]), row
     if row["kind"] == "ssh":
@@ -362,12 +408,17 @@ def spawn(row):
 
 
 def new_chat(project, account, cwd, kind="claude", host="", title="", flags=""):
-    auto = {"claude": "new chat", "shell": f"term {os.path.basename(cwd) or '/'}",
-            "ssh": f"ssh {host}"}[kind]
-    row = store.add(project=project or store.project_of(cwd), account=account if kind == "claude" else "-",
+    """Start a chat. kind "claude" means an agent chat: the account decides
+    whether that is Claude or Codex."""
+    agent = kind in store.AGENTS
+    if agent:
+        kind = store.agent_of(account)
+    auto = {"shell": f"term {os.path.basename(cwd) or '/'}",
+            "ssh": f"ssh {host}"}.get(kind, "new chat")
+    row = store.add(project=project or store.project_of(cwd),
+                    account=account if agent else "-",
                     kind=kind, title=title or auto, tsrc="user" if title else "auto",
-                    cwd=cwd, host=host, state="open",
-                    flags=flags if kind == "claude" else "")
+                    cwd=cwd, host=host, state="open", flags=flags if agent else "")
     spawn(row)
     return store.get(row["id"])
 
@@ -389,17 +440,20 @@ def close_chat(id_, plist=None):
 
 
 def switch_account(id_, account):
-    """Restart a Claude chat under another login, keeping the conversation."""
+    """Restart a chat under another login of the same agent, keeping the
+    conversation."""
     row = store.get(id_)
-    if not row or row["kind"] != "claude":
-        return "only Claude chats have an account"
+    if not row or row["kind"] not in store.AGENTS:
+        return "only agent chats have an account"
     if account not in store.accounts():
         return f"no account {account}"
+    if store.agent_of(account) != row["kind"]:
+        return f"{account} is a {store.agent_of(account)} account, this is a {row['kind']} chat"
     src = transcript(row["account"], row["sid"])
     if src:
-        dst = account_dir(account) / "projects" / Path(src).parent.name
-        dst.mkdir(parents=True, exist_ok=True)
-        target = dst / Path(src).name
+        # same place under the other login: projects/<dir>/ or sessions/Y/M/D/
+        target = account_dir(account) / Path(src).relative_to(account_dir(row["account"]))
+        target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists() or not os.path.samefile(src, target):
             shutil.copy2(src, target)
     row = store.update(id_, account=account)

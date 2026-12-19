@@ -1,11 +1,11 @@
-"""`scl hook` - called by Claude Code hooks; turns events into a status."""
+"""`scl hook` - called by Claude Code and Codex hooks; turns events into a status."""
 import json
 import os
 import sys
 
 from . import store
 
-ASKING = {"AskUserQuestion", "ExitPlanMode"}
+ASKING = {"AskUserQuestion", "ExitPlanMode", "request_user_input"}
 NEEDS_INPUT = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog",
                "agent_needs_input"}
 
@@ -19,7 +19,7 @@ def main():
     except ValueError:
         return 0
     row = store.get(id_)
-    if not row or row["kind"] != "claude":
+    if not row or row["kind"] not in store.AGENTS:
         return 0
     ev = d.get("hook_event_name", "")
     if d.get("agent_id") and ev != "PermissionRequest":

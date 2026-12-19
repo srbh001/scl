@@ -42,8 +42,9 @@ def cmd_ui(a):
 
 def cmd_blank(a):
     lead = store.config()["leader"]
-    text = ["no chat open", "", "n      new Claude chat", "N      new chat in a folder",
-            "R      new chat on a remote machine", "t      terminal tab",
+    text = ["no chat open", "", "n      new chat", "N      new chat in a folder",
+            "R      new chat on a remote machine", "A      Claude, Codex or DeepSeek",
+            "t      terminal tab",
             "enter  open the selected chat", "?      all keys", "",
             f"{lead} w   jump between panel and chat"]
 
@@ -81,24 +82,41 @@ def cmd_hook(a):
 
 
 def cmd_claude(a):
-    """Inside a terminal tab: run Claude here as a tracked chat."""
+    """Inside a terminal tab: run Claude (or Codex) here as a tracked chat."""
     import subprocess
     import uuid
     id_ = os.environ.get("SCL_ID")
     row = store.get(id_) if id_ else None
     if not row or not sys.stdin.isatty():
-        sys.exit("scl claude: run this at the prompt of an scl terminal tab")
+        sys.exit(f"scl {a.agent or 'claude'}: run this at the prompt of an scl terminal tab")
     accs = store.accounts()
-    acct = a.account or store.default_account()
+    # `scl claude` / `scl codex` name the agent; -a ACCOUNT alone lets the
+    # account decide
+    acct = a.account or store.default_account(a.agent or "claude")
     if acct not in accs:
-        sys.exit(f"scl: unknown account {acct}")
+        sys.exit(f"scl: no {a.agent} account (see: scl accounts)" if not acct
+                 else f"scl: unknown account {acct}")
+    agent = store.agent_of(acct)
     cwd = os.getcwd()
-    row = store.update(id_, kind="claude", account=acct, cwd=cwd,
+    n = 0
+    while n < len(a.args) and a.args[n].startswith("@"):
+        n += 1               # leading @names are presets: scl claude @yolo
+    flags, err = store.expand_flags(" ".join(a.args[:n]), acct)
+    if err:
+        sys.exit(f"scl: {err}")
+    args = mux.split_flags(flags) + a.args[n:]
+    row = store.update(id_, kind=agent, account=acct, cwd=cwd,
                        project=store.project_of(cwd), title="new chat",
-                       tsrc="auto", sid=str(uuid.uuid4()))
+                       tsrc="auto", sid=str(uuid.uuid4()) if agent == "claude" else "")
     store.set_status(id_, "idle", "scl")
-    own = not any(x in a.args for x in ("-r", "--resume", "-c", "--continue"))
-    cmd = shlex.split(mux.claude_cmd(row, False, session=own)) + a.args
+    own = not any(x in args for x in ("-r", "--resume", "-c", "--continue", "resume"))
+    cmd = shlex.split(mux.agent_cmd(row, False, session=own))
+    if agent == "codex" and args[:1] in (["resume"], ["fork"]):
+        # a codex subcommand goes right after the program name
+        at = cmd.index("-c") if "-c" in cmd else len(cmd)
+        cmd = cmd[:at] + args + cmd[at:]
+    else:
+        cmd += args
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         rc = subprocess.call(cmd)
@@ -106,13 +124,24 @@ def cmd_claude(a):
         # back to a terminal tab; keep the conversation as a closed chat
         row = store.get(id_) or row
         if mux.transcript(acct, row["sid"]) and row["title"] != "new chat":
-            store.add(project=row["project"], account=acct, kind="claude",
+            store.add(project=row["project"], account=acct, kind=agent,
                       title=row["title"], tsrc=row["tsrc"], cwd=cwd,
                       sid=row["sid"], state="closed")
         store.update(id_, kind="shell", account="-", tsrc="auto", sid="",
                      title=f"term {os.path.basename(cwd) or '/'}")
         store.set_status(id_, "idle", "scl")
     return rc
+
+
+def cmd_exec(argv):
+    """`scl _exec ACCOUNT -- cmd ...`: run cmd with the account's env file."""
+    if len(argv) < 3 or argv[1] != "--":
+        sys.exit("usage: scl _exec ACCOUNT -- command ...")
+    os.environ.update(store.account_env(argv[0]))
+    try:
+        os.execvp(argv[2], argv[2:])
+    except OSError as e:
+        sys.exit(f"scl: cannot run {argv[2]}: {e}")
 
 
 def _filtered(a):
@@ -167,87 +196,259 @@ def cmd_new(a):
     if acct not in accs:
         sys.exit(f"scl: unknown account {acct}")
     kind = "ssh" if a.ssh else "shell" if a.shell else "claude"
+    flags, err = store.expand_flags(a.flags, acct)  # --flags=@yolo
+    if err:
+        sys.exit(f"scl: {err}")
     r = mux.new_chat(a.project, acct,
                      os.path.abspath(os.path.expanduser(a.dir or os.getcwd())), kind, a.ssh or "",
-                     a.title or "", a.flags or "")
+                     a.title or "", flags)
     print(r["id"])
     return 0
 
 
+def _login(name, d, agent):
+    """Who an account is logged in as, as far as its files tell."""
+    env = store.account_env(name)
+    if env:
+        host = env.get("ANTHROPIC_BASE_URL") or env.get("OPENAI_BASE_URL") or ""
+        return f"key and settings in {store.env_file(name)}" + (f", {host}" if host else "")
+    if agent == "codex":
+        return "logged in" if (d / "auth.json").exists() else "not logged in?"
+    for f in (d / ".claude.json", d.parent / ".claude.json"):
+        try:
+            return json.loads(f.read_text()).get("oauthAccount", {}).get(
+                "emailAddress", "") or "not logged in?"
+        except (OSError, ValueError):
+            continue
+    return "not logged in?"
+
+
 def cmd_accounts(a):
     store.init()
-    if a.name:
-        if not a.config_dir:
-            sys.exit("usage: scl accounts <name> <config_dir>")
-        store.add_account(a.name, a.config_dir)
-    for n, d in store.accounts().items():
-        login = ""
-        for f in (d / ".claude.json", d.parent / ".claude.json"):
-            try:
-                login = json.loads(f.read_text()).get("oauthAccount", {}).get(
-                    "emailAddress", "")
-                break
-            except (OSError, ValueError):
-                continue
-        print(f"{n:10}{str(d):28}{login or 'not logged in?'}")
+    if a.name == "rm":
+        if a.config_dir not in store.accounts():
+            sys.exit("usage: scl accounts rm NAME")
+        store.remove_account(a.config_dir)
+    elif a.name:
+        agent = a.agent or "claude"
+        if agent not in store.AGENTS:
+            sys.exit(f"scl: agent is one of: {', '.join(store.AGENTS)}")
+        if not remote.NAME.match(a.name):
+            sys.exit("scl: an account name uses letters, digits, . _ -")
+        store.add_account(a.name, a.config_dir or store.AGENT_DIR[agent], agent)
+    for n, d, agent in store._accounts():
+        print(f"{n:12}{agent:8}{str(d):30} {_login(n, d, agent)}")
     return 0
 
 
+# What DeepSeek's guide says to set for Claude Code (api-docs.deepseek.com,
+# "Use DeepSeek in Claude Code"). Edit ~/.scl/env/<account> to change models.
+DEEPSEEK_ENV = {
+    "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "",
+    "ANTHROPIC_MODEL": "deepseek-flash[1m]",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-flash[1m]",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-flash[1m]",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-flash",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "deepseek-flash",
+    "CLAUDE_CODE_EFFORT_LEVEL": "max",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "786432",
+}
+
+
+def cmd_deepseek(a):
+    """Add an account that runs Claude Code on DeepSeek's models."""
+    import getpass
+    store.init()
+    if not remote.NAME.match(a.name):
+        sys.exit("scl: an account name uses letters, digits, . _ -")
+    old = store.account_env(a.name)
+    key = os.environ.get("DEEPSEEK_API_KEY", "")
+    if not key and sys.stdin.isatty():
+        key = getpass.getpass("DeepSeek API key (not shown"
+                              + (", enter keeps the saved one" if old else "") + "): ")
+    key = key.strip() or old.get("ANTHROPIC_AUTH_TOKEN", "")
+    if not key:
+        sys.exit("scl: no key given (type it when asked, or set DEEPSEEK_API_KEY)")
+    env = dict(DEEPSEEK_ENV, **old)
+    env["ANTHROPIC_AUTH_TOKEN"] = key
+    store.set_account_env(a.name, env)
+    if a.name not in store.accounts():
+        store.add_account(a.name, a.dir or "~/.claude-deepseek", "claude")
+    print(f"account {a.name} added: Claude Code on DeepSeek's models.\n"
+          f"  key and models: {store.env_file(a.name)} (only you can read it)\n"
+          f"  use it:         A in the panel, or scl new -a {a.name}")
+    return 0
+
+
+def cmd_presets(argv):
+    """Named flags. One name can mean something different for each agent
+    (claude, codex) and for single accounts (deepseek, claude2 ...):
+
+    scl presets                                   list
+    scl presets yolo claude=--dangerously-skip-permissions \\
+                     codex=--dangerously-bypass-approvals-and-sandbox \\
+                     deepseek='--dangerously-skip-permissions --model x'
+    scl presets fast --model haiku                for claude only
+    scl presets -a codex low -c model_reasoning_effort=low
+    scl presets rm NAME                           everywhere (-a WHERE: there)
+
+    Use one with: the menu after n, scl new --flags=@yolo, scl claude @yolo"""
+    store.init()
+    places = list(store.AGENTS) + [n for n in store.accounts() if n not in store.AGENTS]
+    where = None
+    if argv[:1] in (["-a"], ["--agent"]) and len(argv) > 1:
+        where, argv = argv[1], argv[2:]
+        if where not in places:
+            sys.exit(f"scl: -a takes one of: {', '.join(places)}")
+    if argv[:1] in (["-h"], ["--help"]):
+        print(cmd_presets.__doc__)
+        return 0
+    name = None
+    if argv[:1] == ["rm"] and len(argv) == 2:
+        for n, w, _ in store._presets():
+            if n == argv[1] and where in (None, w):
+                store.set_preset(n, w, "")
+    elif argv:
+        name, rest = argv[0], argv[1:]
+        if not name.isidentifier():
+            sys.exit("scl: a preset name uses letters, digits and _")
+        pairs = [x.partition("=") for x in rest]
+        if rest and where is None and all(k in places and eq for k, eq, _ in pairs):
+            for k, _, v in pairs:        # yolo claude=... codex=... deepseek=...
+                store.set_preset(name, k, v.strip())
+        elif rest:
+            store.set_preset(name, where or "claude", shlex.join(rest))
+    rows = [r for r in store._presets() if name in (None, r[0])]
+    last = None
+    for n, w, f in rows:
+        print(f"{n if n != last else '':12}{w:10}{f}")
+        last = n
+    if not rows:
+        print(f"no preset {name}" if name else "no presets")
+    return 0
+
+
+def _codex_sessions(d):
+    """(file, session id, folder, title, mtime) for each Codex conversation
+    under one login."""
+    names, first = {}, {}
+    for fname, key, val, into in (("session_index.jsonl", "id", "thread_name", names),
+                                  ("history.jsonl", "session_id", "text", first)):
+        try:
+            with open(d / fname, errors="replace") as fh:
+                for line in fh:
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    if o.get(key) and o.get(val):
+                        if into is names:
+                            into[o[key]] = o[val]   # the latest name wins
+                        else:
+                            into.setdefault(o[key], o[val])
+        except OSError:
+            pass
+    for f in glob.glob(str(d / "sessions" / "*" / "*" / "*" / "rollout-*.jsonl")):
+        sid = cwd = said = ""
+        try:
+            with open(f, errors="replace") as fh:
+                for i, line in enumerate(fh):
+                    if i > 80 or (sid and (said or sid in names or sid in first)):
+                        break
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    p = o.get("payload") or {}
+                    if o.get("type") == "session_meta":
+                        sid, cwd = p.get("id") or p.get("session_id") or "", p.get("cwd", "")
+                        if p.get("thread_source") not in (None, "user"):
+                            sid = ""     # a helper agent's thread, not a chat
+                            break
+                    elif p.get("type") == "message" and p.get("role") == "user":
+                        c = " ".join(x.get("text", "") for x in p.get("content") or []
+                                     if isinstance(x, dict))
+                        if c.strip() and not c.lstrip().startswith("<"):
+                            said = c
+        except OSError:
+            continue
+        title = " ".join(str(names.get(sid) or first.get(sid) or said).split())[:60]
+        if sid and title:
+            yield f, sid, cwd, title, os.path.getmtime(f)
+
+
+def _claude_sessions(d):
+    """(file, session id, folder, title, mtime) for each Claude conversation
+    under one login."""
+    for f in glob.glob(str(d / "projects" / "*" / "*.jsonl")):
+        cwd = title = ""
+        try:
+            with open(f, errors="replace") as fh:
+                for i, line in enumerate(fh):
+                    if i > 60 or (cwd and title):
+                        break
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    cwd = cwd or o.get("cwd", "")
+                    m = o.get("message") or {}
+                    if not title and o.get("type") == "user" and not o.get("isMeta"):
+                        c = m.get("content")
+                        if isinstance(c, list):
+                            c = " ".join(x.get("text", "") for x in c
+                                         if isinstance(x, dict))
+                        c = " ".join(str(c or "").split())
+                        if c and not c.startswith("<"):
+                            title = c[:60]
+        except OSError:
+            continue
+        if title:
+            yield f, os.path.basename(f)[:-6], cwd, title, os.path.getmtime(f)
+
+
 def cmd_import(a):
-    """Add past Claude conversations to the TSV as closed chats."""
+    """Add past Claude and Codex conversations to the TSV as closed chats."""
     store.init()
     have = {r["sid"] for r in store.load()}
+    skip = set() if a.all else store.forgotten()
     cutoff = time.time() - a.days * 86400
-    seen_files, n = set(), 0
+    seen_files, n, left = set(), {}, 0
     owner = {}  # session id -> account, from each login's own history file
-    for acct, d in store.accounts().items():
+    accounts = [x for x in store._accounts() if a.account in (None, x[0], x[2])]
+    for acct, d, agent in accounts:
         try:
             with open(d / "history.jsonl", errors="replace") as fh:
                 for line in fh:
                     try:
-                        owner[json.loads(line).get("sessionId")] = acct
+                        o = json.loads(line)
+                        owner[o.get("sessionId") or o.get("session_id")] = acct
                     except ValueError:
                         pass
         except OSError:
             pass
-    for acct, d in store.accounts().items():
-        for f in glob.glob(str(d / "projects" / "*" / "*.jsonl")):
+    for acct, d, agent in accounts:
+        found = _codex_sessions(d) if agent == "codex" else _claude_sessions(d)
+        for f, sid, cwd, title, mt in found:
             real = os.path.realpath(f)
-            sid = os.path.basename(f)[:-6]
-            mt = os.path.getmtime(f)
             if real in seen_files or sid in have or mt < cutoff:
                 continue
             seen_files.add(real)
-            cwd = title = ""
-            try:
-                with open(f, errors="replace") as fh:
-                    for i, line in enumerate(fh):
-                        if i > 60 or (cwd and title):
-                            break
-                        try:
-                            o = json.loads(line)
-                        except ValueError:
-                            continue
-                        cwd = cwd or o.get("cwd", "")
-                        m = o.get("message") or {}
-                        if not title and o.get("type") == "user" and not o.get("isMeta"):
-                            c = m.get("content")
-                            if isinstance(c, list):
-                                c = " ".join(x.get("text", "") for x in c
-                                             if isinstance(x, dict))
-                            c = " ".join(str(c or "").split())
-                            if c and not c.startswith("<"):
-                                title = c[:60]
-            except OSError:
+            if sid in skip:
+                left += 1
                 continue
-            if not title:
-                continue
+            who = owner.get(sid, acct)
+            if store.agent_of(who) != agent:
+                who = acct
             store.add(project=a.project or store.project_of(cwd or "~"),
-                      account=owner.get(sid, acct), kind="claude",
-                      title=title, tsrc="auto", cwd=cwd, sid=sid, state="closed",
-                      created=str(int(mt)), updated=str(int(mt)))
-            n += 1
-    print(f"imported {n} conversations (press H in the panel to see them)")
+                      account=who, kind=agent, title=title, tsrc="auto", cwd=cwd,
+                      sid=sid, state="closed", created=str(int(mt)), updated=str(int(mt)))
+            n[agent] = n.get(agent, 0) + 1
+    print("imported " + (", ".join(f"{v} {k}" for k, v in n.items()) or "0")
+          + f" conversations from the last {a.days} days (press H in the panel to see them)")
+    if left:
+        print(f"left out {left} you deleted in scl (scl import --all brings them back)")
     return 0
 
 
@@ -432,7 +633,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(
         prog="scl", description="Side panel for many agent chats.")
     p.add_argument("-p", "--project", help="show one project (. = this directory's)")
-    p.add_argument("-a", "--account", help="Claude account for new chats")
+    p.add_argument("-a", "--account", help="account for new chats")
     p.add_argument("--open", help=argparse.SUPPRESS)
     p.add_argument("--no-attach", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_ui, dir=None)
@@ -459,12 +660,26 @@ def main(argv=None):
     s.add_argument("-a", "--account")
     s.add_argument("args", nargs=argparse.REMAINDER, help="passed on to claude")
     s.set_defaults(fn=cmd_claude)
-    s = sub.add_parser("accounts", help="list accounts, or add: accounts NAME DIR")
+    s = sub.add_parser("accounts", help="list accounts | add: accounts NAME [DIR "
+                       "[claude|codex]] | accounts rm NAME")
     s.add_argument("name", nargs="?")
     s.add_argument("config_dir", nargs="?")
+    s.add_argument("agent", nargs="?")
     s.set_defaults(fn=cmd_accounts)
-    s = sub.add_parser("import", help="add past Claude conversations as closed chats")
+    s = sub.add_parser("deepseek", help="add an account that runs Claude Code on "
+                       "DeepSeek (asks for the API key)")
+    s.add_argument("name", nargs="?", default="deepseek")
+    s.add_argument("dir", nargs="?", help="Claude config folder, default ~/.claude-deepseek")
+    s.set_defaults(fn=cmd_deepseek)
+    sub.add_parser("codex", help="in a terminal tab: start a tracked Codex chat")
+    sub.add_parser("presets", help="named flags, one name for every agent: "
+                   "presets NAME claude=... codex=... (presets -h)")
+    s = sub.add_parser("import", help="add past Claude and Codex conversations as "
+                       "closed chats")
     s.add_argument("-p", "--project")
+    s.add_argument("-a", "--account", help="only this account, or agent (claude, codex)")
+    s.add_argument("--all", action="store_true",
+                   help="also the ones you deleted in scl")
     s.add_argument("--days", type=int, default=14)
     s.set_defaults(fn=cmd_import)
     s = sub.add_parser("kill-server", help="stop every chat and the scl server")
@@ -504,13 +719,18 @@ def main(argv=None):
     s.add_argument("--open", default="")
     s.set_defaults(fn=cmd_sidebar)
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["claude"]:
-        # everything after `scl claude` (except -a ACCOUNT) belongs to claude
+    if argv[:1] == ["_exec"]:
+        return cmd_exec(argv[1:])
+    if argv[:1] == ["presets"]:
+        return cmd_presets(argv[1:])  # flags after the name are not ours to parse
+    if argv[:1] in (["claude"], ["codex"]):
+        # everything after `scl claude` (except -a ACCOUNT) belongs to the agent
         rest, account = argv[1:], None
         if rest[:1] in (["-a"], ["--account"]) and len(rest) > 1:
             account, rest = rest[1], rest[2:]
         if rest[:1] == ["--"]:
             rest = rest[1:]
-        return cmd_claude(argparse.Namespace(account=account, args=rest)) or 0
+        return cmd_claude(argparse.Namespace(
+            account=account, args=rest, agent=None if account else argv[0])) or 0
     a = p.parse_args(argv)
     return a.fn(a) or 0
