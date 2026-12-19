@@ -8,7 +8,9 @@ import signal
 import sys
 import time
 
-from . import mux, store
+import subprocess
+
+from . import mux, remote, store, track
 
 
 def cmd_ui(a):
@@ -164,7 +166,7 @@ def cmd_new(a):
         sys.exit(f"scl: unknown account {acct}")
     kind = "ssh" if a.ssh else "shell" if a.shell else "claude"
     r = mux.new_chat(a.project, acct,
-                     os.path.abspath(a.dir or os.getcwd()), kind, a.ssh or "",
+                     os.path.abspath(os.path.expanduser(a.dir or os.getcwd())), kind, a.ssh or "",
                      a.title or "")
     print(r["id"])
     return 0
@@ -251,8 +253,137 @@ def cmd_kill(a):
     if mux.server_up():
         mux.tmux("kill-server")
     for r in store.load():
-        if r["state"] == "open":
+        if r["state"] == "open" and r["kind"] != "remote":
             store.update(r["id"], state="closed")
+    return 0
+
+
+# -- the remote side: what another machine's panel asks of this one ---------
+
+def cmd_dump(a):
+    """Print this machine's open chats and their state, one per line."""
+    store.init()
+    print("V\t1")
+    for n in store.accounts():
+        print(f"A\t{n}")
+    rows = [r for r in store.load() if r["state"] == "open" and r["kind"] != "remote"]
+    up = mux.server_up()
+    plist = mux.panes() if up else []
+    bypane = {p["id"]: p for p in plist if p["id"]}
+    live, now = [], time.time()
+    for r in rows:
+        p = bypane.get(r["id"])
+        if p and p["dead"]:
+            mux.close_chat(r["id"], plist)
+        elif not p:
+            if now - float(r["updated"] or 0) > 3:
+                store.update(r["id"], state="closed")
+        else:
+            live.append((r, p))
+    shots = mux.capture_many([p["pane"] for _, p in live])
+    for r, p in live:
+        text = shots.get(p["pane"], "")
+        st = store.get_status(r["id"])
+        cur, old, seen = st["status"], now - st["ts"], track.seen(text)
+        new = None
+        if seen == "working" and cur != "working" and old > 2:
+            new = "working"
+        elif seen == "waiting" and cur != "waiting" and old > 1.5:
+            new = "waiting"
+        elif seen is None and old > 6 and (
+                cur == "working" or (cur == "waiting" and st["src"] == "screen")):
+            new = "done"
+        if new:
+            store.set_status(r["id"], new, "screen")
+            st = store.get_status(r["id"])
+        track.follow(r, p)
+        print("\t".join(["S", r["id"], r["project"], r["account"], r["kind"],
+                         store.clean(r["title"]), r["cwd"], st["status"],
+                         f"{st['ts']:.2f}", "1" if track.limit(text) else "0"]))
+    if up:  # viewers whose ssh connection died
+        fmt = "#{session_name}\t#{session_attached}\t#{session_created}"
+        for line in mux.tmux("list-sessions", "-F", fmt).splitlines():
+            n, att, made = (line.split("\t") + ["", "0"])[:3]
+            if n.startswith("view-") and att == "0" and now - int(made or 0) > 15:
+                mux.tmux("kill-session", "-t", f"={n}")
+    return 0
+
+
+def cmd_attach(a):
+    """Show one chat full-screen in this terminal (used over ssh)."""
+    mux.ensure_server()
+    row = store.get(a.id)
+    if not row:
+        sys.exit(f"scl: no chat {a.id}")
+    p = mux.pane_of(a.id)
+    if not p or p["dead"]:
+        if p:
+            mux.close_chat(a.id)
+        mux.spawn(row)
+        p = mux.pane_of(a.id)
+    if p["sess"].startswith("ui-"):  # a panel on this machine is showing it
+        mux.release(p["win"])
+        p = mux.pane_of(a.id)
+    name = f"view-{os.getpid()}"
+    idx = mux.tmux("new-session", "-d", "-s", name, "-P", "-F", "#{window_index}",
+                   "sleep 86400", check=True)
+    mux.tmux("link-window", "-k", "-s", p["win"], "-t", f"{name}:{idx}")
+    mux.tmux("set-option", "-w", "-t", p["win"], "window-size", "latest")
+    try:
+        return subprocess.call(["tmux", "-u", "-L", mux.SOCK, "attach-session", "-t",
+                                f"={name}"], env=mux.env())
+    finally:
+        mux.tmux("kill-session", "-t", f"={name}")
+
+
+def cmd_close(a):
+    if not store.get(a.id):
+        sys.exit(f"scl: no chat {a.id}")
+    mux.close_chat(a.id)
+    return 0
+
+
+def cmd_switch(a):
+    err = mux.switch_account(a.id, a.account)
+    if err:
+        sys.exit(f"scl: {err}")
+    return 0
+
+
+def cmd_remote(a):
+    """Manage other machines whose chats show up in the panel."""
+    store.init()
+    d = remote.remotes()
+    if a.action == "add":
+        if not a.name:
+            sys.exit("usage: scl remote add NAME [SSH_TARGET]")
+        d[a.name] = a.target or a.name
+        remote.save(d)
+        print(f"installing scl on {d[a.name]} ...")
+        rc, out, err = remote.install(a.name)
+        if rc:
+            sys.exit(f"scl: could not set up {a.name}: {err or out.strip()}")
+        print(out.strip() or "ok: tmux, python3 and claude found")
+        rc, out, err = remote.run(a.name, ["accounts"])
+        print(out.rstrip() if not rc else f"could not list accounts: {err}")
+        print(f"\n{a.name} is connected. Its chats appear in the panel; "
+              f"N then {a.name}:/some/dir starts one.")
+    elif a.action == "rm":
+        for r in store.load():
+            if r["kind"] == "remote" and r["host"] == a.name:
+                store.remove(r["id"])
+        d.pop(a.name, None)
+        remote.save(d)
+    elif a.action == "unhide":
+        for r in store.load():
+            if r["kind"] == "remote" and r["host"] == a.name and r["state"] == "hidden":
+                store.remove(r["id"])
+    else:
+        for n, t in d.items():
+            rc, _, err = remote.run(n, ["dump"])
+            print(f"{n:14}{t:30}{'ok' if not rc else 'unreachable: ' + err}")
+        if not d:
+            print("no remotes yet: scl remote add NAME [SSH_TARGET]")
     return 0
 
 
@@ -296,6 +427,22 @@ def main(argv=None):
     s.set_defaults(fn=cmd_import)
     s = sub.add_parser("kill-server", help="stop every chat and the scl server")
     s.set_defaults(fn=cmd_kill)
+    s = sub.add_parser("remote", help="other machines: add NAME [SSH_TARGET] | ls | "
+                       "rm NAME | unhide NAME")
+    s.add_argument("action", nargs="?", default="ls",
+                   choices=["add", "ls", "rm", "unhide"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("target", nargs="?")
+    s.set_defaults(fn=cmd_remote)
+    s = sub.add_parser("dump")
+    s.set_defaults(fn=cmd_dump)
+    for name, fn, extra in (("attach", cmd_attach, ()), ("close", cmd_close, ()),
+                            ("switch", cmd_switch, ("account",))):
+        s = sub.add_parser(name)
+        s.add_argument("id")
+        for x in extra:
+            s.add_argument(x)
+        s.set_defaults(fn=fn)
     s = sub.add_parser("hook")
     s.set_defaults(fn=cmd_hook)
     s = sub.add_parser("_blank")

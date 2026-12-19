@@ -3,21 +3,13 @@ import curses
 import locale
 import os
 import re
-import socket
 import time
 
-from . import mux, store
+import threading
+
+from . import mux, remote, store, track
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-# What a terminal agent prints while busy / while asking. Read off the screen,
-# so it also works for agents running on the far side of ssh.
-RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
-RE_WAITING = re.compile(
-    r"Do you want to |❯\s*1\.\s*Yes|\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)"
-    r"|Enter to (select|confirm)|waiting for your (input|approval)", re.I)
-RE_LIMIT = re.compile(
-    r"hit your (\w+ )?limit|usage limit reached|limit reached\s*\S?\s*resets"
-    r"|out of extra usage|limit will reset|reached your usage limit", re.I)
 HELP = """\
  side panel
   j/k ↑/↓   move          g/G  top/bottom
@@ -30,6 +22,9 @@ HELP = """\
   c         start Claude in that terminal
   S         ssh host
   r         rename        d  close/delete
+ chats on a remote (scl remote add):
+  d hides it here, x stops it there
+  N host:/dir   new chat on that host
   a         move chat to another account
   A         account for new chats (c1 = claude1)
   click     open a chat    wheel  move
@@ -61,13 +56,6 @@ def age(ts):
     return "now"
 
 
-def clean_title(t):
-    t = re.sub(r"^[^\w/~\[(]+", "", t or "").strip()
-    if not t or t.lower() in ("claude", "claude code") or t == socket.gethostname():
-        return ""
-    return t
-
-
 class Sidebar:
     def __init__(self, scr, project, account, open_id):
         self.scr = scr
@@ -93,6 +81,8 @@ class Sidebar:
         self.msg, self.msg_until = "", 0
         self.prompt, self.buf, self.on_done, self.live = "", "", None, False
         self.menu, self.menu_i, self.on_pick = [], 0, None
+        self.rerr, self.raccts, self.rts, self.rlimit = {}, {}, {}, set()
+        threading.Thread(target=self.sync_loop, daemon=True).start()
         self.tick = 0
         self.last_poll = 0
         self.poll()
@@ -123,6 +113,17 @@ class Sidebar:
             if r["state"] != "open":
                 continue
             p = bypane.get(r["id"])
+            if r["kind"] == "remote":  # status arrives through sync()
+                if p and p["dead"]:
+                    mux.drop_pane(r["id"], self.plist)
+                cur = store.get_status(r["id"])
+                if cur["status"] == "done" and r["id"] == self.current and self.focused:
+                    store.set_status(r["id"], "idle", "seen")
+                    cur["status"] = "idle"
+                self.seen_at[r["id"]] = cur["ts"]
+                self.status[r["id"]] = ("limit" if r["id"] in self.rlimit
+                                        else cur["status"])
+                continue
             if p and p["dead"]:
                 mux.close_chat(r["id"], self.plist)
                 r["state"] = "closed"
@@ -138,12 +139,7 @@ class Sidebar:
             id_, text = r["id"], shots.get(p["pane"], "")
             st = store.get_status(id_)
             cur, old = st["status"], now - st["ts"]
-            if RE_WORKING.search(text):
-                seen = "working"
-            elif RE_WAITING.search(text):
-                seen = "waiting"
-            else:
-                seen = None
+            seen = track.seen(text)
             if seen == "working":
                 self.miss[id_] = 0
                 if cur != "working" and old > 2:
@@ -167,29 +163,65 @@ class Sidebar:
                 cur = "idle"
                 store.set_status(id_, cur, "seen")
             self.seen_at[id_] = st["ts"]
-            self.status[id_] = "limit" if RE_LIMIT.search(text) else cur
-            if r["kind"] == "shell" and p["path"]:  # follow the terminal's cd
-                name = f"term {os.path.basename(p['path']) or '/'}"
-                if p["path"] != r["cwd"] or (r["tsrc"] == "auto" and name != r["title"]):
-                    store.update(id_, cwd=p["path"], **(
-                        {"title": name} if r["tsrc"] == "auto" else {}))
-                    r["cwd"] = p["path"]
-                    r["title"] = name if r["tsrc"] == "auto" else r["title"]
-                continue
-            # Claude chats take Claude's own title once; shells follow theirs.
-            if r["tsrc"] in ("auto", "prompt"):
-                t = clean_title(p["title"])[:80]
-                echo = r["tsrc"] == "prompt" and t.startswith(r["title"][:20])
-                if t and t != r["title"] and not echo:
-                    src = "agent" if r["kind"] == "claude" else "auto"
-                    store.update(id_, title=t, tsrc=src)
-                    r["title"], r["tsrc"] = t, src
+            self.status[id_] = "limit" if track.limit(text) else cur
+            track.follow(r, p)
         self.rebuild()
+
+    # -- remotes ------------------------------------------------------------
+    def sync_loop(self):
+        while True:
+            for name in remote.remotes():
+                try:
+                    self.sync(name)
+                except Exception as e:
+                    store.log(f"sync {name}: {e!r}")
+            time.sleep(3)
+
+    def sync(self, name):
+        """Mirror the remote's open chats into local rows."""
+        rc, out, err = remote.run(name, ["dump"])
+        if rc or not out.startswith("V\t"):
+            self.rerr[name] = (err or "unreachable")[:60]
+            return
+        self.rerr.pop(name, None)
+        local = {r["sid"]: r for r in store.load()
+                 if r["kind"] == "remote" and r["host"] == name}
+        accts, alive = [], set()
+        for line in out.splitlines():
+            f = line.split("\t")
+            if f[0] == "A" and len(f) > 1:
+                accts.append(f[1])
+            elif f[0] == "S" and len(f) >= 10:
+                rid, project, account, kind, title, cwd, status, ts, lim = f[1:10]
+                alive.add(rid)
+                row = local.get(rid)
+                if row and row["state"] == "hidden":
+                    continue
+                new = {"project": f"{name}:{project}", "cwd": cwd, "state": "open",
+                       "account": account if kind == "claude" else "terminal"}
+                if not row:
+                    row = store.add(kind="remote", host=name, sid=rid, title=title,
+                                    tsrc="auto", **new)
+                else:
+                    if row["tsrc"] != "user":
+                        new["title"] = title
+                    store.update(row["id"], **new)
+                if self.rts.get(row["id"]) != ts:
+                    self.rts[row["id"]] = ts
+                    store.set_status(row["id"], status, "remote")
+                (self.rlimit.add if lim == "1" else self.rlimit.discard)(row["id"])
+        for rid, row in local.items():
+            if rid not in alive and row["state"] == "open":
+                mux.drop_pane(row["id"])
+                store.update(row["id"], state="closed")
+        self.raccts[name] = accts
 
     def rebuild(self):
         f = self.filter.lower()
         view = []
         for r in self.rows:
+            if r["state"] == "hidden":
+                continue
             if r["state"] != "open" and not self.history:
                 continue
             if self.project and r["project"] != self.project:
@@ -226,7 +258,10 @@ class Sidebar:
         r = self.row()
         if not r:
             return
-        if r["state"] != "open":
+        if r["kind"] == "remote" and not mux.pane_of(r["id"], self.plist):
+            mux.spawn(r)  # ssh in and attach; the remote resumes it if closed
+            self.plist = None
+        elif r["state"] != "open":
             if r["kind"] == "claude" and not mux.transcript(r["account"], r["sid"]):
                 self.say("no saved conversation - starting it fresh")
             mux.spawn(r)
@@ -237,6 +272,11 @@ class Sidebar:
     def create(self, kind="claude", cwd=None, host=""):
         # no directory given: stay in the project of the selected chat
         sel, project = self.row(), None
+        host, _, rdir = (cwd or "").partition(":")
+        if cwd and host in remote.remotes():
+            return self.create_remote(host, rdir or "~", kind)
+        if not cwd and sel and sel["kind"] == "remote":
+            return self.create_remote(sel["host"], sel["cwd"], kind)
         if cwd:
             cwd = os.path.abspath(os.path.expanduser(cwd))
         elif sel and os.path.isdir(sel["cwd"]):
@@ -256,6 +296,20 @@ class Sidebar:
         mux.show(r["id"], self.win, self.pane, True)
         self.poll()
 
+    def create_remote(self, host, cwd, kind):
+        args = ["new", "-d", cwd] + (["--shell"] if kind == "shell" else [])
+        rc, out, err = remote.run(host, args, 30)
+        if rc:
+            return self.say(f"{host}: {err or 'failed'}", 8)
+        rid = out.strip().splitlines()[-1]
+        self.sync(host)
+        self.rows = store.load()
+        for r in self.rows:
+            if r["kind"] == "remote" and r["host"] == host and r["sid"] == rid:
+                self.filter, self.sel = "", r["id"]
+                self.rebuild()
+                self.open(True)
+
     def ask(self, prompt, on_done, initial="", live=False):
         self.mode, self.prompt, self.buf = "input", prompt, initial
         self.on_done, self.live = on_done, live
@@ -271,6 +325,10 @@ class Sidebar:
         """Type `scl claude` into the selected terminal tab."""
         r = self.row()
         p = mux.pane_of(r["id"], self.plist) if r else None
+        if p and r["kind"] == "remote" and r["account"] == "terminal":
+            mux.tmux("send-keys", "-t", p["pane"], "~/.local/bin/scl claude", "Enter")
+            mux.show(r["id"], self.win, self.pane, True)
+            return self.poll()
         if not p or r["kind"] != "shell":
             return self.say("t opens a terminal, then c starts Claude in it")
         if p["cmd"] not in ("bash", "zsh", "fish", "sh", "dash"):
@@ -295,15 +353,28 @@ class Sidebar:
 
     def do_switch(self, name):
         r = self.row()
-        err = mux.switch_account(r["id"], name)
+        if r["kind"] == "remote":
+            rc, _, err = remote.run(r["host"], ["switch", r["sid"], name], 30)
+            err = (err or "failed") if rc else ""
+        else:
+            err = mux.switch_account(r["id"], name)
         self.say(err or f"now on {name} - choose 'Copy to' in the chat", 8)
         if not err:
             mux.show(r["id"], self.win, self.pane, False)
         self.poll()
 
-    def do_delete(self):
+    def do_delete(self, stop=False):
         r = self.row()
-        if r["state"] == "open":
+        if r["kind"] == "remote":
+            mux.drop_pane(r["id"])
+            if stop:  # really stop it on the remote
+                rc, _, err = remote.run(r["host"], ["close", r["sid"]], 30)
+                self.say(f"{r['host']}: {err or 'failed'}" if rc else "stopped")
+                store.update(r["id"], state="closed")
+            else:     # only forget it here; it keeps running over there
+                store.update(r["id"], state="hidden")
+                self.say("hidden here - still running on " + r["host"], 6)
+        elif r["state"] == "open":
             mux.close_chat(r["id"])
         else:
             store.remove(r["id"])
@@ -403,9 +474,22 @@ class Sidebar:
         elif k == "r" and r:
             self.ask("name: ", lambda v: v and (store.update(
                 r["id"], title=v, tsrc="user"), self.poll()), r["title"])
+        elif k in ("d", "x") and r and r["kind"] == "remote":
+            if k == "d":
+                self.do_delete()
+            else:
+                self.confirm(f"stop it on {r['host'][:12]}? y/n",
+                             lambda: self.do_delete(True))
         elif k in ("d", "x") and r:
             what = "close" if r["state"] == "open" else "delete record of"
             self.confirm(f"{what} '{r['title'][:14]}'? y/n", self.do_delete)
+        elif k == "a" and r and r["kind"] == "remote":
+            ra = self.raccts.get(r["host"]) or []
+            if r["account"] == "terminal" or not ra:
+                self.say("no account to switch for this one")
+            else:
+                self.pick(f"account on {r['host']}", ra, self.do_switch,
+                          ra.index(r["account"]) if r["account"] in ra else 0)
         elif k == "a" and r:
             if r["kind"] != "claude":
                 self.say("only Claude chats have an account")
@@ -502,6 +586,9 @@ class Sidebar:
         for y, item in enumerate(lines[start:start + room]):
             if isinstance(item, str):
                 self.put(top + y, 1, item[:w - 2], C(6) | curses.A_BOLD)
+                host = item.partition(":")[0]
+                if ":" in item and host in self.rerr:
+                    self.put(top + y, min(w - 9, len(item) + 2), "offline", C(4))
                 continue
             r, part = item
             sel = r["id"] == self.sel
@@ -524,11 +611,12 @@ class Sidebar:
                 self.put(top + y, 3, title, attr)
                 continue
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
-            who = r["account"] if r["kind"] == "claude" else (
+            who = r["account"] if r["kind"] in ("claude", "remote") else (
                 "terminal" if r["kind"] == "shell" else "ssh")
             folder = os.path.basename(r["cwd"].rstrip("/"))
             bits = [who, age(when), words.get(st, "closed" if closed else ""),
-                    folder if folder and folder != r["project"] else ""]
+                    folder if folder and folder != r["project"].rpartition(":")[2]
+                    else ""]
             detail = " · ".join(x for x in bits if x)
             if len(detail) > w - 4:
                 detail = detail[:max(0, w - 5)] + "…"

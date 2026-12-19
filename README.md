@@ -73,6 +73,28 @@ Change the leader, panel width or the claude command in `~/.scl/config`.
   directory, Claude session id, timestamps, open/closed. Closed chats stay
   there so they can be resumed.
 
+## Other machines
+
+    scl remote add prod user@prod.example.com   # NAME, then any ssh target
+    scl remote ls
+    scl remote rm prod
+    scl remote unhide prod                      # bring back chats you hid
+
+`remote add` copies scl to the remote (`~/.scl-src`, linked from
+`~/.local/bin/scl`). The remote needs tmux, python3 and its own logged-in
+`claude`. After that the remote's chats appear in your panel under
+`prod:project`, with the same bullets.
+
+- `enter` attaches to the chat over ssh. `n` on a remote chat starts another in
+  the same folder there; `N` then `prod:/some/dir` starts one anywhere.
+- `a` switches between the remote's own accounts.
+- `d` hides the chat in your panel and leaves it running on the remote. `x`
+  stops it on the remote.
+
+Each machine keeps its own logins, chats and files. scl only reads the remote's
+chat list and sends it commands over ssh; no credentials or conversations move
+between machines. Chats keep running on the remote if your connection drops.
+
 ## Accounts
 
 `~/.scl/accounts.tsv` maps a name to a Claude config directory. Each one is a

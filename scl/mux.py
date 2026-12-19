@@ -14,7 +14,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from . import store
+from . import remote, store
 
 SOCK = os.environ.get("SCL_SOCKET", "scl")
 SCL_BIN = str(Path(__file__).resolve().parent.parent / "bin" / "scl")
@@ -87,7 +87,7 @@ bind-key Up send-keys -t "{{left}}" C-p
 bind-key n send-keys -t "{{left}}" n
 bind-key t send-keys -t "{{left}}" t
 # in a terminal tab: start a tracked Claude chat right here
-bind-key c send-keys "{shlex.quote(SCL_BIN)} claude" Enter
+bind-key c send-keys "~/.local/bin/scl claude" Enter
 bind-key a select-pane -t "{{left}}" \\; send-keys -t "{{left}}" a
 bind-key / select-pane -t "{{left}}" \\; send-keys -t "{{left}}" /
 bind-key ? select-pane -t "{{left}}" \\; send-keys -t "{{left}}" ?
@@ -114,7 +114,8 @@ def ensure_server():
     write_conf()
     write_hooks()
     if not server_up():
-        tmux("new-session", "-d", "-s", "pool", "-n", "hold", "-x", "200", "-y",
+        # -f /dev/null: this private server must not load the user's tmux.conf
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", "pool", "-n", "hold", "-x", "200", "-y",
              "50", "while :; do sleep 86400; done", check=True)
     tmux("source-file", str(store.TMUX_CONF))
 
@@ -302,6 +303,8 @@ def _command(row):
         if not resume:
             row = store.update(row["id"], sid=str(uuid.uuid4()))
         return claude_cmd(row, resume), row
+    if row["kind"] == "remote":  # a chat on another machine: attach to it
+        return remote.attach_cmd(row["host"], row["sid"]), row
     if row["kind"] == "ssh":
         return shlex.join(["ssh", "-t", *shlex.split(row["host"])]), row
     return None, row
@@ -316,7 +319,8 @@ def spawn(row):
     pane = tmux(*args, *([cmd] if cmd else []), check=True)
     tmux("set-option", "-p", "-t", pane, "@scl_id", row["id"])
     store.update(row["id"], state="open")
-    store.set_status(row["id"], "idle", "scl")
+    if row["kind"] != "remote":
+        store.set_status(row["id"], "idle", "scl")
     return pane
 
 
@@ -330,13 +334,18 @@ def new_chat(project, account, cwd, kind="claude", host="", title=""):
     return store.get(row["id"])
 
 
-def close_chat(id_, plist=None):
-    """Stop a chat's process. The row stays in the TSV as closed (resumable)."""
+def drop_pane(id_, plist=None):
+    """Remove a chat's local pane, whatever is running in it."""
     p = pane_of(id_, plist)
     if p:
-        if wopt(p["win"], "@scl_ui"):
+        if p["sess"].startswith("ui-"):
             release(p["win"])
         tmux("kill-pane", "-t", p["pane"])
+
+
+def close_chat(id_, plist=None):
+    """Stop a chat's process. The row stays in the TSV as closed (resumable)."""
+    drop_pane(id_, plist)
     store.update(id_, state="closed")
     store.set_status(id_, "idle", "scl")
 
