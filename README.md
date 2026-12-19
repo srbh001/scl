@@ -116,3 +116,19 @@ On terms of service, as read in December 2026:
   you may not share account credentials or "make your Account available to
   anyone else". scl therefore organises chats by project, not by person. Each
   person should use their own subscription, or a Team/Enterprise seat.
+
+## Security notes
+
+- `~/.scl` is kept readable and writable by its owner only. It holds the hook
+  command Claude Code runs, the tmux config, chat titles and ssh connection
+  sockets.
+- scl never reads Claude credentials. `scl accounts` reads only the login email
+  from each config directory.
+- Hooks record a status and the first 60 characters of a chat's first prompt
+  (as a provisional title). Replies are not stored.
+- What a remote sends back is treated as untrusted: ids, statuses and account
+  names are checked, text is stripped of control characters, and it is never
+  used to build a local command.
+- ssh host key checking is left at your ssh defaults. One connection per remote
+  is kept open for 5 minutes after last use (`~/.scl/cm-*`).
+- `scl remote add` replaces `~/.local/bin/scl` on the remote.

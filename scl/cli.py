@@ -337,7 +337,7 @@ def cmd_attach(a):
 
 
 def cmd_close(a):
-    if not store.get(a.id):
+    if not remote.RID.match(a.id) or not store.get(a.id):
         sys.exit(f"scl: no chat {a.id}")
     mux.close_chat(a.id)
     return 0
@@ -357,7 +357,11 @@ def cmd_remote(a):
     if a.action == "add":
         if not a.name:
             sys.exit("usage: scl remote add NAME [SSH_TARGET]")
-        d[a.name] = a.target or a.name
+        target = a.target or a.name
+        if not remote.NAME.match(a.name) or not remote.valid_target(target):
+            sys.exit("scl: NAME may use letters, digits, . _ - and the ssh target "
+                     "must not start with -")
+        d[a.name] = target
         remote.save(d)
         print(f"installing scl on {d[a.name]} ...")
         rc, out, err = remote.install(a.name)

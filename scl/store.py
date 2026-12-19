@@ -23,7 +23,23 @@ FIELDS = ["id", "project", "account", "kind", "title", "tsrc", "cwd", "host",
 DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34"}
 
 
+def private():
+    """Only the owner may read or change scl's files.
+
+    They hold the hook command Claude runs, the tmux config, chat titles and
+    ssh connection sockets, so a writable folder would let someone else run
+    commands as this user.
+    """
+    HOME.mkdir(parents=True, exist_ok=True)
+    try:
+        if HOME.stat().st_mode & 0o077:
+            os.chmod(HOME, 0o700)
+    except OSError:
+        pass
+
+
 def init():
+    private()
     STATUS.mkdir(parents=True, exist_ok=True)
     if not ACCOUNTS.exists():
         rows = []
@@ -113,12 +129,14 @@ def default_account():
 
 
 def clean(v):
-    return str(v).replace("\t", " ").replace("\n", " ").replace("\r", " ").strip()
+    """One TSV cell: no tabs, newlines or terminal control characters."""
+    return "".join(" " if c in "\t\n\r" else c for c in str(v)
+                   if c in "\t\n\r" or (c >= " " and not "\x7f" <= c <= "\x9f")).strip()
 
 
 @contextmanager
 def _lock():
-    HOME.mkdir(parents=True, exist_ok=True)
+    private()
     with open(HOME / ".lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield

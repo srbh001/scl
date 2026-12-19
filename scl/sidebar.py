@@ -3,6 +3,7 @@ import curses
 import locale
 import os
 import re
+import shlex
 import time
 
 import threading
@@ -187,12 +188,16 @@ class Sidebar:
         local = {r["sid"]: r for r in store.load()
                  if r["kind"] == "remote" and r["host"] == name}
         accts, alive = [], set()
-        for line in out.splitlines():
-            f = line.split("\t")
-            if f[0] == "A" and len(f) > 1:
+        # The remote's answer is data from another machine: check every field
+        # and cap how much of it we take.
+        for line in out.splitlines()[:400]:
+            f = [store.clean(x)[:200] for x in line.split("\t")]
+            if f[0] == "A" and len(f) > 1 and remote.NAME.match(f[1]):
                 accts.append(f[1])
             elif f[0] == "S" and len(f) >= 10:
                 rid, project, account, kind, title, cwd, status, ts, lim = f[1:10]
+                if not remote.RID.match(rid) or status not in remote.STATUSES:
+                    continue
                 alive.add(rid)
                 row = local.get(rid)
                 if row and row["state"] == "hidden":
@@ -301,7 +306,7 @@ class Sidebar:
         rc, out, err = remote.run(host, args, 30)
         if rc:
             return self.say(f"{host}: {err or 'failed'}", 8)
-        rid = out.strip().splitlines()[-1]
+        rid = (out.strip().splitlines() or [""])[-1]
         self.sync(host)
         self.rows = store.load()
         for r in self.rows:
@@ -334,7 +339,8 @@ class Sidebar:
         if p["cmd"] not in ("bash", "zsh", "fish", "sh", "dash"):
             return self.say(f"terminal is busy running {p['cmd']}")
         mux.tmux("send-keys", "-t", p["pane"],
-                 f"{mux.SCL_BIN} claude -a {self.account}", "Enter")
+                 f"{shlex.quote(mux.SCL_BIN)} claude -a {shlex.quote(self.account)}",
+                 "Enter")
         mux.show(r["id"], self.win, self.pane, True)
         self.poll()
 

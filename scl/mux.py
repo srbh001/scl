@@ -8,6 +8,7 @@ chat keeps running wherever its pane happens to sit.
 import glob
 import json
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -157,14 +158,15 @@ def capture_many(pane_ids, lines=18):
     """Bottom of each pane's screen, in one tmux call. {pane: text}"""
     if not pane_ids:
         return {}
-    args = []
-    for i, p in enumerate(pane_ids):  # index, not id: "%5" is a format here
-        args += ["display-message", "-p", f"<<<SCL {i}>>>", ";",
-                 "capture-pane", "-p", "-t", p, ";"]
+    # A random marker per call: text on an agent's screen cannot pose as one.
+    args, mark = [], f"<<<SCL {secrets.token_hex(8)} "
+    marks = {f"{mark}{i}>>>": p for i, p in enumerate(pane_ids)}
+    for m, p in marks.items():  # index, not id: "%5" is a format here
+        args += ["display-message", "-p", m, ";", "capture-pane", "-p", "-t", p, ";"]
     out, cur = {}, None
     for line in tmux(*args[:-1]).splitlines():
-        if line.startswith("<<<SCL ") and line.endswith(">>>"):
-            cur = pane_ids[int(line[7:-3])]
+        if line in marks:
+            cur = marks[line]
             out[cur] = []
         elif cur:
             out[cur].append(line)
@@ -313,7 +315,9 @@ def _command(row):
 def spawn(row):
     """Start the process for a row in a new pool window. Returns pane id."""
     cmd, row = _command(row)
-    cwd = row["cwd"] if os.path.isdir(row["cwd"]) else os.path.expanduser("~")
+    cwd = os.path.expanduser("~")
+    if row["kind"] != "remote" and os.path.isdir(row["cwd"]):
+        cwd = row["cwd"]  # a remote row's folder is a path on the other machine
     args = ["new-window", "-d", "-t", "pool:", "-c", cwd, "-P", "-F", "#{pane_id}",
             "-e", f"SCL_ID={row['id']}", "-e", f"SCL_HOME={store.HOME}"]
     pane = tmux(*args, *([cmd] if cmd else []), check=True)

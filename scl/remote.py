@@ -6,6 +6,7 @@ remote for its list (`scl dump`), sends it commands (`scl new`, `switch`,
 `close`) and attaches to a chat's screen (`scl attach`), all over ssh.
 """
 import os
+import re
 import shlex
 import subprocess
 from pathlib import Path
@@ -18,13 +19,24 @@ RSCL = 'PATH="$HOME/.local/bin:$PATH" scl'
 ROOT = Path(__file__).resolve().parent.parent
 
 
+RID = re.compile(r"^[0-9a-f]{6}$")          # a chat id, as store.add makes them
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+STATUSES = ("idle", "working", "waiting", "done")
+
+
+def valid_target(t):
+    """An ssh destination, not something ssh would read as an option."""
+    return bool(t) and not t.startswith("-") and not re.search(r"[\s\x00-\x1f]", t)
+
+
 def remotes():
     """{name: ssh target}"""
     out = {}
     try:
         for line in FILE.read_text().splitlines():
             p = line.split("\t")
-            if len(p) >= 2 and not line.startswith("#"):
+            if (len(p) >= 2 and not line.startswith("#") and NAME.match(p[0])
+                    and valid_target(p[1])):
                 out[p[0]] = p[1]
     except OSError:
         pass
@@ -48,7 +60,7 @@ def sh(name, script, timeout=15, data=None):
     if not target:
         return 1, "", f"no remote {name}"
     try:
-        r = subprocess.run([SSH, *opts(), "-o", "BatchMode=yes", target, script],
+        r = subprocess.run([SSH, *opts(), "-o", "BatchMode=yes", "--", target, script],
                            capture_output=True, input=data, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, "", "timed out"
@@ -62,8 +74,10 @@ def run(name, args, timeout=15):
 
 
 def attach_cmd(name, rid):
-    target = remotes().get(name, name)
-    return shlex.join([SSH, "-t", *opts(), target, f"{RSCL} attach {rid}"])
+    target = remotes().get(name)
+    if not target or not RID.match(rid):
+        return "echo 'scl: unknown remote or chat'; sleep 5"
+    return shlex.join([SSH, "-t", *opts(), "--", target, f"{RSCL} attach {rid}"])
 
 
 def install(name):

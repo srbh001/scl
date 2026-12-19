@@ -53,7 +53,7 @@ def main():
         elif kind == "idle_prompt" and store.get_status(id_)["status"] == "working":
             store.set_status(id_, "done")
     elif ev == "Stop":
-        store.set_status(id_, "done", msg=d.get("last_assistant_message") or "")
+        store.set_status(id_, "done")  # the reply itself is not kept
     elif ev == "SessionStart" and d.get("source") != "compact":
         store.set_status(id_, "idle")
     elif ev == "SessionEnd":
