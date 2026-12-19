@@ -454,6 +454,10 @@ class Sidebar:
         args = ["new", "-d", cwd] + (["--shell"] if kind == "shell" else [])
         if flags:
             args.append(f"--flags={flags}")
+        slot = next((p for p in self.plist
+                     if p["win"] == self.win and p["pane"] != self.pane), None)
+        if slot and not slot["zoom"]:
+            args.append(f"--size={slot['size']}")
         rc, out, err = remote.run(host, args, 30)
         if rc:
             return self.say(f"{host}: {err or 'failed'}", 8)

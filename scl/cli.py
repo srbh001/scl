@@ -243,6 +243,7 @@ def cmd_new(a):
     if acct not in accs:
         sys.exit(f"scl: unknown account {acct}")
     kind = "ssh" if a.ssh else "shell" if a.shell else "claude"
+    mux.pool_size(a.size)
     flags, err = store.expand_flags(a.flags, acct)  # --flags=@yolo
     if err:
         sys.exit(f"scl: {err}")
@@ -609,6 +610,10 @@ def cmd_attach(a):
     if not p or p["dead"]:
         if p:
             mux.close_chat(a.id)
+        try:  # start it at the size of the terminal that will show it
+            mux.pool_size("%dx%d" % os.get_terminal_size())
+        except OSError:
+            pass
         mux.spawn(row)
         p = mux.pane_of(a.id)
     if p["sess"].startswith("ui-"):  # a panel on this machine is showing it
@@ -707,6 +712,7 @@ def main(argv=None):
     s.add_argument("--flags", help="extra claude flags, as --flags='...'")
     s.add_argument("--shell", action="store_true")
     s.add_argument("--ssh", metavar="HOST")
+    s.add_argument("--size", metavar="WxH", help="start it at this size")
     s.set_defaults(fn=cmd_new)
     s = sub.add_parser("claude", help="in a terminal tab: start a tracked Claude chat")
     s.add_argument("-a", "--account")

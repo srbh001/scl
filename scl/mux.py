@@ -8,6 +8,7 @@ chat keeps running wherever its pane happens to sit.
 import glob
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -246,6 +247,19 @@ def show(id_, win, sidebar, focus=True, plist=None):
     return True
 
 
+_pool_size = None
+
+
+def pool_size(size):
+    """New chats start at this size ("WxH"). A program that starts at one
+    width and is resized a moment later keeps its first lines wrapped for
+    the old width."""
+    global _pool_size
+    if size != _pool_size and re.match(r"^\d+x\d+$", size or ""):
+        tmux("set-option", "-t", "pool", "default-size", size)
+        _pool_size = size
+
+
 def fit_pool(win, sidebar, plist):
     """Keep parked chats at the slot's size, so showing one never resizes it.
 
@@ -257,6 +271,7 @@ def fit_pool(win, sidebar, plist):
         return
     cmds, done = [], set()
     w, h = slot["size"].split("x")
+    pool_size(slot["size"])
     for p in plist:
         if p["sess"] == "pool" and p["wsize"] != slot["size"] and p["win"] not in done:
             done.add(p["win"])
