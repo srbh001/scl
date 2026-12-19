@@ -111,6 +111,7 @@ class Sidebar:
         self.last_poll = time.time()
         self.rows = store.load()
         self.plist = mux.panes()
+        mux.fit_pool(self.win, self.pane, self.plist)
         bypane = {p["id"]: p for p in self.plist if p["id"]}
         slot = mux.slot_pane(self.win, self.pane, self.plist)
         self.current, self.focused = None, False
@@ -229,7 +230,8 @@ class Sidebar:
             if r["kind"] == "claude" and not mux.transcript(r["account"], r["sid"]):
                 self.say("no saved conversation - starting it fresh")
             mux.spawn(r)
-        mux.show(r["id"], self.win, self.pane, focus)
+            self.plist = None
+        mux.show(r["id"], self.win, self.pane, focus, self.plist)
         self.poll()
 
     def create(self, kind="claude", cwd=None, host=""):

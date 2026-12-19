@@ -122,7 +122,9 @@ def ensure_server():
 # -- panes -----------------------------------------------------------------
 
 PANE_FMT = "\t".join(["#{pane_id}", "#{@scl_id}", "#{pane_dead}", "#{window_id}",
-                      "#{session_name}", "#{pane_active}", "#{pane_current_command}",
+                      "#{session_name}", "#{pane_active}", "#{window_zoomed_flag}",
+                      "#{pane_width}x#{pane_height}", "#{window_width}x#{window_height}",
+                      "#{pane_current_command}",
                       "#{pane_current_path}", "#{pane_title}"])
 
 
@@ -131,10 +133,11 @@ def panes():
     out = []
     for line in tmux("list-panes", "-a", "-F", PANE_FMT).splitlines():
         p = line.split("\t")
-        if len(p) >= 9:
+        if len(p) >= 12:
             out.append({"pane": p[0], "id": p[1], "dead": p[2] == "1",
                         "win": p[3], "sess": p[4], "active": p[5] == "1",
-                        "cmd": p[6], "path": p[7], "title": p[8]})
+                        "zoom": p[6] == "1", "size": p[7], "wsize": p[8],
+                        "cmd": p[9], "path": p[10], "title": p[11]})
     return out
 
 
@@ -188,22 +191,43 @@ def release(win, plist=None):
         tmux("swap-pane", "-d", "-s", blank, "-t", cur)
 
 
-def show(id_, win, sidebar, focus=True):
-    """Bring chat `id_` into the slot of UI window `win`."""
-    plist = panes()
+def show(id_, win, sidebar, focus=True, plist=None):
+    """Bring chat `id_` into the slot of UI window `win` (one tmux call)."""
+    plist = plist or panes()
     p = pane_of(id_, plist)
     if not p or p["dead"]:
         return False
     cur = slot_pane(win, sidebar, plist)
-    zoomed = tmux("display-message", "-p", "-t", win, "#{window_zoomed_flag}") == "1"
+    zoomed = any(x["win"] == win and x["zoom"] for x in plist)
+    cmds = []
     if cur and p["pane"] != cur:
-        if p["win"] != win and wopt(p["win"], "@scl_ui"):
+        if p["win"] != win and p["sess"].startswith("ui-"):
             release(p["win"], plist)  # another UI is showing it: take it back
-        tmux("swap-pane", "-d", "-s", p["pane"], "-t", cur)
-    tmux("select-pane", "-t", p["pane"] if focus else sidebar)
+        cmds += ["swap-pane", "-d", "-s", p["pane"], "-t", cur, ";"]
+    cmds += ["select-pane", "-t", p["pane"] if focus else sidebar]
     if zoomed and focus:
-        tmux("resize-pane", "-Z", "-t", p["pane"])
+        cmds += [";", "resize-pane", "-Z", "-t", p["pane"]]
+    tmux(*cmds)
     return True
+
+
+def fit_pool(win, sidebar, plist):
+    """Keep parked chats at the slot's size, so showing one never resizes it.
+
+    A resize makes an agent redraw its whole screen, which is what makes
+    switching look slow.
+    """
+    slot = next((p for p in plist if p["win"] == win and p["pane"] != sidebar), None)
+    if not slot or slot["zoom"]:
+        return
+    cmds, done = [], set()
+    w, h = slot["size"].split("x")
+    for p in plist:
+        if p["sess"] == "pool" and p["wsize"] != slot["size"] and p["win"] not in done:
+            done.add(p["win"])
+            cmds += ["resize-window", "-t", p["win"], "-x", w, "-y", h, ";"]
+    if cmds:
+        tmux(*cmds[:-1])
 
 
 def create_ui(cwd, sidebar_args, cols=200, rows=50):
