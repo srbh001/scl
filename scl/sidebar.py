@@ -160,7 +160,7 @@ class Sidebar:
             st = store.get_status(id_)
             cur, old = st["status"], now - st["ts"]
             hooked = store.hooked(id_)
-            seen = track.seen(text, hooked)
+            seen = track.seen(text)
             self.fg[id_] = track.agent_in(r, p)
             if track.at_prompt(r, p):
                 # only a shell: whatever an agent left on the screen is old
@@ -173,7 +173,8 @@ class Sidebar:
             wait = 2 if hooked else 0.3
             if seen == "working":
                 self.miss[id_] = 0
-                if cur != "working" and old > wait:
+                # straight after a question, working means it was answered
+                if cur != "working" and old > (0.5 if cur == "waiting" else wait):
                     cur = "working"
                     store.set_status(id_, cur, "screen")
             elif seen == "waiting":
@@ -189,12 +190,16 @@ class Sidebar:
                     cur = "done"
                     store.set_status(id_, cur, "screen")
             looking = id_ == self.current and self.focused
+            # looking at it clears "finished" at once. "asking" stays for as
+            # long as the question is on the screen; it is only dropped when
+            # the box has gone without an answer (dismissed with esc).
             if looking and (cur == "done" or (cur == "waiting" and seen is None
                                               and old > 10 and self.miss[id_] >= 3)):
                 cur = "idle"
                 store.set_status(id_, cur, "seen")
             self.seen_at[id_] = st["ts"]
-            self.status[id_] = "limit" if track.limit(text) else cur
+            self.status[id_] = ("limit" if seen != "working" and track.limit(text)
+                                else cur)
             track.follow(r, p)
         self.rebuild()
 

@@ -1,0 +1,10 @@
+● Done. Do you want to try another approach? Would you like to continue?
+  You can press esc to cancel a running command, and ❯ 1. Yes is what a
+  permission box looks like. Answer (y/n) there.
+
+✻ Brewed for 8s
+
+────────────────────────────────────────────────────────────────────────
+❯ what does esc to cancel mean, and enter to select?
+────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

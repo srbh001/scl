@@ -1,0 +1,10 @@
+› run the shell command 'echo hi' and reply with just: ok
+
+
+• Working (2s • esc to interrupt)
+
+
+› Ask Codex to do anything
+
+  GPT-6-Astra high · /home/me/proj · run the shell command 'echo hi' and reply with just: ok
+  ← for agents · ? for shortcuts                           ⚠ 3 warnings · f2 to view

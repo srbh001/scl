@@ -133,9 +133,12 @@ if-shell "test -f {extra}" "source-file {extra}"
 
 def write_hooks():
     h = {"type": "command", "command": f"{shlex.quote(SCL_BIN)} hook", "timeout": 5}
-    store.HOOKS.write_text(json.dumps({"hooks": {
-        ev: [{"hooks": [dict(h, **{"async": True}) if ev in BACKGROUND else h]}]
-        for ev in HOOK_EVENTS}}, indent=1))
+    hooks = {ev: [{"hooks": [dict(h, **{"async": True}) if ev in BACKGROUND else h]}]
+             for ev in HOOK_EVENTS}
+    # the moment a question or plan is answered, so "asking" clears at once
+    hooks["PostToolUse"] = [{"matcher": "AskUserQuestion|ExitPlanMode",
+                             "hooks": [dict(h, **{"async": True})]}]
+    store.HOOKS.write_text(json.dumps({"hooks": hooks}, indent=1))
 
 
 def ensure_server():

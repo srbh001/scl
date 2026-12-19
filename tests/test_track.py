@@ -1,0 +1,61 @@
+"""Reading state off agent screens: python3 -m unittest discover tests
+
+The files in tests/screens are what the agents really drew (Claude Code
+2.1.353, Codex 0.170), except prose_not_a_question.txt and limit.txt, which
+are written by hand. When an agent changes its UI and a bullet stops working,
+save the new screen there (tmux capture-pane -p) and add it below.
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scl import track  # noqa: E402
+
+SCREENS = Path(__file__).parent / "screens"
+EXPECT = {
+    "claude_trust": "waiting",
+    "claude_idle": None,
+    "claude_working": "working",
+    "claude_permission": "waiting",
+    "claude_permission_cursor2": "waiting",   # cursor moved off "1. Yes"
+    "claude_question": "waiting",
+    "claude_question_review": "waiting",      # the "Submit answers" step
+    "codex_hooks_review": "waiting",
+    "codex_working": "working",
+    "codex_idle": None,
+    "prose_not_a_question": None,
+    "limit": None,
+}
+
+
+def bottom(name):
+    """The screen as scl captures it: non-empty lines, the last 18."""
+    lines = (SCREENS / f"{name}.txt").read_text().splitlines()
+    return "\n".join([l for l in lines if l.strip()][-18:])
+
+
+class Screens(unittest.TestCase):
+    def test_every_screen_is_listed(self):
+        self.assertEqual({p.stem for p in SCREENS.glob("*.txt")}, set(EXPECT))
+
+    def test_state(self):
+        for name, want in EXPECT.items():
+            with self.subTest(name):
+                self.assertEqual(track.seen(bottom(name)), want)
+
+    def test_limit(self):
+        for name in EXPECT:
+            with self.subTest(name):
+                self.assertEqual(track.limit(bottom(name)), name == "limit")
+
+    def test_titles(self):
+        self.assertEqual(track.clean_title("✳ Fix the login bug"), "Fix the login bug")
+        self.assertEqual(track.clean_title("✳ Claude Code"), "")
+        self.assertEqual(track.clean_title("Run echo hi command | proj", "/x/proj"),
+                         "Run echo hi command")
+        self.assertEqual(track.clean_title("proj", "/x/proj"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

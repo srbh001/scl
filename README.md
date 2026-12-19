@@ -150,8 +150,17 @@ Change the leader, panel width or the claude and codex commands in
   yourself, scl notices by the program running in the tab: the row takes the
   agent's title and shows `claude` instead of `terminal`, and goes back to
   `term <folder>` when the agent exits. Such a chat has no hooks, so its state
-  is read off the screen, a second or two behind. Leader `c` (`scl claude`)
-  starts it with hooks instead.
+  is read off the screen, a second or two behind. To give hand-typed chats
+  hooks as well, add this line to `~/.zshrc` or `~/.bashrc`:
+
+      [ -n "$SCL_ID" ] && eval "$(scl shell-init)"
+
+  It only does anything inside scl's terminal tabs. There, `claude` and
+  `codex` (and aliases such as `claude2` that set `CLAUDE_CONFIG_DIR`) start
+  as tracked chats on the matching account, with your flags passed through.
+  `claude -p`, `claude mcp ...` and the like run untouched.
+- Screen reading is checked against saved screens of the real agents:
+  `python3 -m unittest discover tests`.
 - Every chat's screen is also read once a second. That is what makes shell and
   ssh chats work: an agent running on a remote machine still draws "esc to
   interrupt" or a permission prompt in the local pane, and sets the pane title,

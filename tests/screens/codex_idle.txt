@@ -1,0 +1,15 @@
+› run the shell command 'echo hi' and reply with just: ok
+
+
+• Ran echo hi
+  └ hi
+
+• ok
+
+  Worked for 6s • 4:09 PM
+
+
+› Ask Codex to do anything
+
+  GPT-6-Astra high · /home/me/proj · Run echo hi command
+  ← for agents · ? for shortcuts                           ⚠ 3 warnings · f2 to view

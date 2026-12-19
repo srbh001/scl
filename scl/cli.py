@@ -81,12 +81,59 @@ def cmd_hook(a):
         return 0
 
 
+# Words after `claude` / `codex` that are not a chat: run those untouched.
+NOT_A_CHAT = {
+    "claude": {"mcp", "plugin", "plugins", "update", "upgrade", "doctor", "install",
+               "config", "setup-token", "auth", "login", "logout", "agents",
+               "migrate-installer", "remote-control", "auto-mode", "project"},
+    "codex": {"agents", "exec", "e", "review", "login", "logout", "mcp", "plugin",
+              "app-server", "remote-control", "completion", "update", "doctor",
+              "sandbox", "debug", "apply", "a", "queue", "archive", "delete",
+              "migrate-rollouts", "migrate-nfs-db", "unarchive", "cloud",
+              "exec-server", "features", "help"},
+}
+SHELL_INIT = """# scl: in an scl terminal tab, typing claude or codex starts it tracked
+claude() {{ {scl} claude --typed "$@"; }}
+codex() {{ {scl} codex --typed "$@"; }}
+"""
+
+
+def _typed_account(agent, args):
+    """For `claude ...` typed by hand: the scl account it would log in as,
+    or None when it should simply run as typed (not a chat, or a login scl
+    does not know)."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return None
+    if any(x in args for x in ("-p", "--print", "-h", "--help", "-v", "--version",
+                               "--settings")):
+        return None
+    if args and args[0] in NOT_A_CHAT[agent]:
+        return None
+    var = "CODEX_HOME" if agent == "codex" else "CLAUDE_CONFIG_DIR"
+    want = os.path.realpath(os.path.expanduser(
+        os.environ.get(var) or store.AGENT_DIR[agent]))
+    for name, d, ag in store._accounts():
+        if ag == agent and os.path.realpath(d) == want and not store.account_env(name):
+            return name
+    return None
+
+
 def cmd_claude(a):
     """Inside a terminal tab: run Claude (or Codex) here as a tracked chat."""
     import subprocess
     import uuid
     id_ = os.environ.get("SCL_ID")
     row = store.get(id_) if id_ else None
+    if getattr(a, "typed", False):
+        # reached through the shell function of `scl shell-init`
+        agent = a.agent or "claude"
+        a.account = _typed_account(agent, a.args) if row and row["kind"] == "shell" else None
+        if not a.account:
+            real = shlex.split(store.config()[f"{agent}_cmd"]) + a.args
+            try:
+                os.execvp(real[0], real)
+            except OSError as e:
+                sys.exit(f"scl: cannot run {real[0]}: {e}")
     if not row or not sys.stdin.isatty():
         sys.exit(f"scl {a.agent or 'claude'}: run this at the prompt of an scl terminal tab")
     accs = store.accounts()
@@ -488,7 +535,7 @@ def cmd_dump(a):
         text = shots.get(p["pane"], "")
         st = store.get_status(r["id"])
         hooked = store.hooked(r["id"])
-        cur, old, seen = st["status"], now - st["ts"], track.seen(text, hooked)
+        cur, old, seen = st["status"], now - st["ts"], track.seen(text)
         new, wait = None, 2 if hooked else 0.3
         if track.at_prompt(r, p):  # only a shell: nothing is running
             seen, text = None, ""
@@ -506,7 +553,8 @@ def cmd_dump(a):
         track.follow(r, p)
         print("\t".join(["S", r["id"], r["project"], r["account"], r["kind"],
                          store.clean(r["title"]), r["cwd"], st["status"],
-                         f"{st['ts']:.2f}", "1" if track.limit(text) else "0"]))
+                         f"{st['ts']:.2f}",
+                         "1" if seen != "working" and track.limit(text) else "0"]))
     if up:  # viewers whose ssh connection died
         fmt = "#{session_name}\t#{session_attached}\t#{session_created}"
         for line in mux.tmux("list-sessions", "-F", fmt).splitlines():
@@ -676,6 +724,8 @@ def main(argv=None):
     s.add_argument("dir", nargs="?", help="Claude config folder, default ~/.claude-deepseek")
     s.set_defaults(fn=cmd_deepseek)
     sub.add_parser("codex", help="in a terminal tab: start a tracked Codex chat")
+    sub.add_parser("shell-init", help="for your shell's rc file: makes claude and "
+                   "codex typed in an scl tab tracked chats")
     sub.add_parser("presets", help="named flags, one name for every agent: "
                    "presets NAME claude=... codex=... (presets -h)")
     s = sub.add_parser("import", help="add past Claude and Codex conversations as "
@@ -732,9 +782,14 @@ def main(argv=None):
         rest, account = argv[1:], None
         if rest[:1] in (["-a"], ["--account"]) and len(rest) > 1:
             account, rest = rest[1], rest[2:]
-        if rest[:1] == ["--"]:
+        typed = rest[:1] == ["--typed"]
+        if typed or rest[:1] == ["--"]:
             rest = rest[1:]
         return cmd_claude(argparse.Namespace(
-            account=account, args=rest, agent=None if account else argv[0])) or 0
+            account=account, args=rest, typed=typed,
+            agent=None if account else argv[0])) or 0
+    if argv[:1] == ["shell-init"]:
+        print(SHELL_INIT.format(scl=shlex.quote(mux.SCL_BIN)), end="")
+        return 0
     a = p.parse_args(argv)
     return a.fn(a) or 0

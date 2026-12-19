@@ -1,0 +1,8 @@
+● I was partway through the migration.
+
+  You've hit your session limit · resets 3pm
+
+────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

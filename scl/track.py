@@ -8,13 +8,16 @@ from . import store
 
 # What a terminal agent prints while busy / while asking. Read off the screen,
 # so it also works for agents the hooks cannot reach: one typed by hand into a
-# terminal tab, or one running over ssh.
+# terminal tab, or one running over ssh. tests/test_track.py checks these
+# against screens saved from the real agents; update those when a UI changes.
 RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
-# Only the shape of a real question box. A sentence like "Do you want to ..."
-# in an agent's reply is not one, and would leave the bullet stuck on.
-RE_WAITING = re.compile(
-    r"[❯›]\s*1\.\s*Yes|\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)"
-    r"|Enter to (select|confirm)|enter confirm · esc", re.I)
+# A question box is told by its shape, not its words: a cursor on one of the
+# choices, and the key hints underneath. Both are needed, so neither a typed
+# "❯ 1. foo" nor a reply saying "esc to cancel" looks like one.
+RE_CURSOR = re.compile(r"^[\s│]*[❯›]\s+\S", re.M)
+RE_FOOTER = re.compile(r"esc to cancel|enter to (select|confirm)|enter confirm · esc", re.I)
+# plain yes/no prompts of other programs
+RE_YESNO = re.compile(r"\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)", re.I)
 RE_LIMIT = re.compile(
     r"hit your (\w+ )?limit|usage limit reached|limit reached\s*\S?\s*resets"
     r"|out of extra usage|limit will reset|reached your usage limit", re.I)
@@ -22,16 +25,28 @@ SHELLS = ("bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu")
 AGENT_CMDS = ("claude", "codex")
 
 
-def seen(text, hooked=False):
-    """working / waiting / None from the bottom of a screen. An agent's
+def dialog(text):
+    """Is a question box open at the bottom of this screen?
+
+    Its key hints are the last thing on the screen, with the cursor on a
+    choice somewhere above them."""
+    lines = text.splitlines()[-15:]
+    for n in range(max(0, len(lines) - 3), len(lines)):
+        if RE_FOOTER.search(lines[n]) and not RE_CURSOR.match(lines[n]):
+            if any(RE_CURSOR.match(x) for x in lines[:n]):
+                return True
+    return bool(RE_YESNO.search("\n".join(lines[-4:])))
+
+
+def seen(text):
+    """waiting / working / None from the bottom of a screen. An agent's
     status line and question box sit at the very bottom, so older text
-    further up does not count. A chat that reports through hooks says for
-    itself when it is asking."""
-    lines = text.splitlines()
-    if RE_WORKING.search("\n".join(lines[-8:])):
-        return "working"
-    if not hooked and RE_WAITING.search("\n".join(lines[-12:])):
+    further up does not count. An open question wins: the agent is not
+    getting anywhere until it is answered."""
+    if dialog(text):
         return "waiting"
+    if RE_WORKING.search("\n".join(text.splitlines()[-8:])):
+        return "working"
     return None
 
 
@@ -85,7 +100,9 @@ def agent_in(r, p):
 
 
 def limit(text):
-    return bool(RE_LIMIT.search(text))
+    """A usage-limit notice in the last few lines. (A reply that merely ends
+    by talking about limits can still look like one.)"""
+    return bool(RE_LIMIT.search("\n".join(text.splitlines()[-10:])))
 
 
 def clean_title(t, cwd=""):
