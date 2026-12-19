@@ -1,0 +1,81 @@
+# scl
+
+A side panel for many agent chats in one terminal. The left pane lists your
+chats with a status bullet; the right pane is the chat you picked. Chats keep
+running when you look at another one or quit the panel.
+
+Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
+
+## Install
+
+    ln -s "$PWD/bin/scl" ~/.local/bin/scl
+
+## Use
+
+    scl                    # all chats
+    scl --user saurabh     # only saurabh's chats; new ones are tagged saurabh
+    scl -a claude2         # new chats start on the claude2 login
+    scl ls [-u USER] [-a]  # list chats (-a includes closed ones)
+    scl resume [ID]        # list closed chats, or reopen one
+    scl import -u USER     # add past Claude conversations as closed chats
+    scl accounts           # show logins; `scl accounts NAME DIR` adds one
+    scl kill-server        # stop every chat
+
+### Keys
+
+In the panel: `j`/`k` move, `enter` open, `n` new chat, `N` new chat in a
+directory, `s` shell, `S` ssh, `r` rename, `d` close, `a` move the chat to
+another account, `A` account for new chats, `u`/`U` user filter, `m` give the
+chat to a user, `/` filter, `H` closed chats, `?` help, `q` quit.
+
+From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
+`j`/`k` next/previous chat, `n` new chat, `a` switch account, `z` hide the
+panel, `[` scroll, `q` quit, `backspace` send a real `C-w`.
+
+Change the leader, panel width or the claude command in `~/.scl/config`.
+
+### Bullets
+
+| bullet | meaning |
+| --- | --- |
+| spinner | working |
+| green ● | finished, you have not looked yet |
+| yellow ● | asked you something (permission, question, dialog) |
+| red ! | hit a usage limit |
+| ○ | idle |
+
+## How it works
+
+- One private tmux server (`tmux -L scl`), separate from your own tmux. Each
+  chat is a pane; opening a chat swaps its pane into the right-hand slot.
+- Local Claude chats report status through Claude Code hooks, passed with
+  `--settings ~/.scl/hooks-settings.json`. Your own settings are not edited.
+- Every chat's screen is also read once a second. That is what makes shell and
+  ssh chats work: an agent running on a remote machine still draws "esc to
+  interrupt" or a permission prompt in the local pane, and sets the pane title,
+  so nothing has to be installed on the remote.
+- `~/.scl/sessions.tsv` has one row per chat: id, user, account, kind, title,
+  directory, Claude session id, timestamps, open/closed. Closed chats stay
+  there so they can be resumed.
+
+## Accounts
+
+`~/.scl/accounts.tsv` maps a name to a Claude config directory. Each one is a
+normal `claude` login made with `CLAUDE_CONFIG_DIR=<dir> claude`, which is the
+way Claude Code documents running several accounts side by side.
+
+`a` restarts the selected chat under another login with `--resume`. Claude Code
+then shows "This session belongs to another account"; choose "Copy to ... and
+continue". scl does not answer that for you and never rotates accounts on its
+own.
+
+On terms of service, as read in December 2026:
+
+- One person holding several paid subscriptions is not prohibited, and separate
+  config directories are the documented way to use them. Nothing in the terms
+  explicitly approves switching accounts to get past a usage limit, so that
+  part is tolerated, not guaranteed.
+- Several people using one Pro/Max login is prohibited: the Consumer Terms say
+  you may not share account credentials or "make your Account available to
+  anyone else". `--user` is for organising chats. Each person should use their
+  own subscription, or a Team/Enterprise seat.

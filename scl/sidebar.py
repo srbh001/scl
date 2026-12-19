@@ -1,0 +1,533 @@
+"""The left panel: list of chats, status bullets, keys."""
+import curses
+import locale
+import os
+import re
+import socket
+import time
+
+from . import mux, store
+
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# What a terminal agent prints while busy / while asking. Read off the screen,
+# so it also works for agents running on the far side of ssh.
+RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
+RE_WAITING = re.compile(
+    r"Do you want to |❯\s*1\.\s*Yes|\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)"
+    r"|Enter to (select|confirm)|waiting for your (input|approval)", re.I)
+RE_LIMIT = re.compile(
+    r"hit your (\w+ )?limit|usage limit reached|limit reached\s*\S?\s*resets"
+    r"|out of extra usage|limit will reset|reached your usage limit", re.I)
+HELP = """\
+ side panel
+  j/k ↑/↓   move          g/G  top/bottom
+  enter     open chat and go to it
+  space     open, stay here
+  1-9       open nth chat
+  n         new Claude chat here
+  N         new chat in a directory
+  s / S     new shell / ssh host
+  r         rename        d  close/delete
+  a         move chat to another account
+  A         account for new chats
+  u         cycle user    U  type a user
+  m         give chat to a user
+  /         filter        esc  clear
+  H         closed chats (resume)
+  q         quit (chats keep running)
+
+ from anywhere: {lead} then
+  w   side panel <-> chat
+  j/k next / previous chat
+  n   new chat       a  switch account
+  z   hide/show panel
+  q   quit           [  scroll
+  backspace  send a real {lead}
+"""
+
+
+def age(ts):
+    try:
+        s = max(0, int(time.time()) - int(float(ts)))
+    except ValueError:
+        return ""
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n:
+            return f"{s // n}{unit}"
+    return "now"
+
+
+def clean_title(t):
+    t = re.sub(r"^[^\w/~\[(]+", "", t or "").strip()
+    if not t or t.lower() in ("claude", "claude code") or t == socket.gethostname():
+        return ""
+    return t
+
+
+class Sidebar:
+    def __init__(self, scr, user, account, open_id):
+        self.scr = scr
+        self.cfg = store.config()
+        self.pane = os.environ.get("TMUX_PANE", "")
+        self.win = mux.tmux("display-message", "-p", "-t", self.pane, "#{window_id}")
+        self.ui = mux.tmux("display-message", "-p", "-t", self.pane, "#{session_name}")
+        self.cwd = os.getcwd()
+        self.user = user or None  # None = all chats
+        accs = list(store.accounts())
+        self.account = account if account in accs else accs[0]
+        self.rows, self.view, self.plist = [], [], []
+        self.status = {}  # id -> display status
+        self.miss = {}
+        self.seen_at = {}  # id -> time of last status change
+        self.sel = None
+        self.current = None
+        self.focused = False
+        self.filter = ""
+        self.history = False
+        self.mode = "list"  # list | input | menu | confirm | help
+        self.msg, self.msg_until = "", 0
+        self.prompt, self.buf, self.on_done, self.live = "", "", None, False
+        self.menu, self.menu_i, self.on_pick = [], 0, None
+        self.tick = 0
+        self.last_poll = 0
+        self.poll()
+        if open_id:
+            self.sel = open_id
+            self.history = True
+            self.rebuild()
+            self.open(True)
+            self.history = False
+
+    # -- data ---------------------------------------------------------------
+    def say(self, msg, secs=4):
+        self.msg, self.msg_until = msg, time.time() + secs
+
+    def new_user(self):
+        return self.user or self.cfg["default_user"]
+
+    def poll(self):
+        self.last_poll = time.time()
+        self.rows = store.load()
+        self.plist = mux.panes()
+        bypane = {p["id"]: p for p in self.plist if p["id"]}
+        slot = mux.slot_pane(self.win, self.pane, self.plist)
+        self.current, self.focused = None, False
+        for p in self.plist:
+            if p["pane"] == slot and p["id"]:
+                self.current, self.focused = p["id"], p["active"]
+        live = []
+        for r in self.rows:
+            if r["state"] != "open":
+                continue
+            p = bypane.get(r["id"])
+            if p and p["dead"]:
+                mux.close_chat(r["id"], self.plist)
+                r["state"] = "closed"
+            elif not p:
+                if time.time() - float(r["updated"] or 0) > 3:
+                    store.update(r["id"], state="closed")
+                    r["state"] = "closed"
+            else:
+                live.append((r, p))
+        shots = mux.capture_many([p["pane"] for _, p in live])
+        now = time.time()
+        for r, p in live:
+            id_, text = r["id"], shots.get(p["pane"], "")
+            st = store.get_status(id_)
+            cur, old = st["status"], now - st["ts"]
+            if RE_WORKING.search(text):
+                seen = "working"
+            elif RE_WAITING.search(text):
+                seen = "waiting"
+            else:
+                seen = None
+            if seen == "working":
+                self.miss[id_] = 0
+                if cur != "working" and old > 2:
+                    cur = "working"
+                    store.set_status(id_, cur, "screen")
+            elif seen == "waiting":
+                self.miss[id_] = 0
+                if cur != "waiting" and old > 1.5:
+                    cur = "waiting"
+                    store.set_status(id_, cur, "screen")
+            else:
+                self.miss[id_] = self.miss.get(id_, 0) + 1
+                gone = self.miss[id_] >= 3 and old > 4
+                if gone and (cur == "working"
+                             or (cur == "waiting" and st["src"] == "screen")):
+                    cur = "done"
+                    store.set_status(id_, cur, "screen")
+            looking = id_ == self.current and self.focused
+            if looking and (cur == "done" or (cur == "waiting" and seen is None
+                                              and old > 10 and self.miss[id_] >= 3)):
+                cur = "idle"
+                store.set_status(id_, cur, "seen")
+            self.seen_at[id_] = st["ts"]
+            self.status[id_] = "limit" if RE_LIMIT.search(text) else cur
+            # Claude chats take Claude's own title once; shells follow theirs.
+            if r["tsrc"] in ("auto", "prompt"):
+                t = clean_title(p["title"])[:80]
+                echo = r["tsrc"] == "prompt" and t.startswith(r["title"][:20])
+                if t and t != r["title"] and not echo:
+                    src = "agent" if r["kind"] == "claude" else "auto"
+                    store.update(id_, title=t, tsrc=src)
+                    r["title"], r["tsrc"] = t, src
+        self.rebuild()
+
+    def rebuild(self):
+        f = self.filter.lower()
+        view = []
+        for r in self.rows:
+            if r["state"] != "open" and not self.history:
+                continue
+            if self.user and r["user"] != self.user:
+                continue
+            if f and f not in f"{r['title']} {r['cwd']} {r['user']} {r['host']}".lower():
+                continue
+            view.append(r)
+        view.sort(key=lambda r: (r["state"] != "open",
+                                 int(r["created"] or 0) if r["state"] == "open"
+                                 else -int(r["updated"] or 0)))
+        self.view = view
+        ids = [r["id"] for r in view]
+        if self.sel not in ids:
+            self.sel = self.current if self.current in ids else (ids[0] if ids else None)
+
+    def row(self):
+        for r in self.view:
+            if r["id"] == self.sel:
+                return r
+        return None
+
+    def users(self):
+        return sorted({r["user"] for r in self.rows if r["user"]})
+
+    # -- actions ------------------------------------------------------------
+    def move(self, d):
+        ids = [r["id"] for r in self.view]
+        if ids:
+            i = ids.index(self.sel) if self.sel in ids else 0
+            self.sel = ids[max(0, min(len(ids) - 1, i + d))]
+
+    def open(self, focus):
+        r = self.row()
+        if not r:
+            return
+        if r["state"] != "open":
+            if r["kind"] == "claude" and not mux.transcript(r["account"], r["sid"]):
+                self.say("no saved conversation - starting it fresh")
+            mux.spawn(r)
+        mux.show(r["id"], self.win, self.pane, focus)
+        self.poll()
+
+    def create(self, kind="claude", cwd=None, host=""):
+        cwd = os.path.abspath(os.path.expanduser(cwd or self.cwd))
+        if not os.path.isdir(cwd):
+            return self.say(f"no such directory: {cwd}")
+        r = mux.new_chat(self.new_user(), self.account, cwd, kind, host)
+        self.filter = ""
+        self.rows = store.load()
+        self.sel = r["id"]
+        mux.show(r["id"], self.win, self.pane, True)
+        self.poll()
+
+    def ask(self, prompt, on_done, initial="", live=False):
+        self.mode, self.prompt, self.buf = "input", prompt, initial
+        self.on_done, self.live = on_done, live
+
+    def pick(self, title, items, on_pick, start=0):
+        self.mode, self.prompt, self.menu = "menu", title, items
+        self.menu_i, self.on_pick = start, on_pick
+
+    def confirm(self, prompt, on_yes):
+        self.mode, self.prompt, self.on_done = "confirm", prompt, on_yes
+
+    def do_switch(self, name):
+        r = self.row()
+        err = mux.switch_account(r["id"], name)
+        self.say(err or f"now on {name} - choose 'Copy to' in the chat", 8)
+        if not err:
+            mux.show(r["id"], self.win, self.pane, False)
+        self.poll()
+
+    def do_delete(self):
+        r = self.row()
+        if r["state"] == "open":
+            mux.close_chat(r["id"])
+        else:
+            store.remove(r["id"])
+        self.poll()
+
+    def set_user(self, name):
+        self.user = name.strip() or None
+        self.rebuild()
+        self.say(f"showing {self.user or 'all chats'}")
+
+    def key(self, k):
+        if self.mode == "help":
+            self.mode = "list"
+        elif self.mode == "input":
+            self.key_input(k)
+        elif self.mode == "menu":
+            self.key_menu(k)
+        elif self.mode == "confirm":
+            self.mode = "list"
+            if k in ("y", "Y"):
+                self.on_done()
+        else:
+            self.key_list(k)
+
+    def key_input(self, k):
+        if k in ("\n", "\r", curses.KEY_ENTER):
+            self.mode = "list"
+            if not self.live:
+                self.on_done(self.buf.strip())
+        elif k == "\x1b":
+            self.mode = "list"
+            if self.live:
+                self.on_done("")
+        else:
+            if k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                self.buf = self.buf[:-1]
+            elif k == "\x15":
+                self.buf = ""
+            elif isinstance(k, str) and k.isprintable():
+                self.buf += k
+            if self.live:
+                self.on_done(self.buf)
+
+    def key_menu(self, k):
+        n = len(self.menu)
+        if k in ("j", curses.KEY_DOWN):
+            self.menu_i = (self.menu_i + 1) % n
+        elif k in ("k", curses.KEY_UP):
+            self.menu_i = (self.menu_i - 1) % n
+        elif isinstance(k, str) and k.isdigit() and 1 <= int(k) <= n:
+            self.mode = "list"
+            self.on_pick(self.menu[int(k) - 1])
+        elif k in ("\n", "\r", curses.KEY_ENTER, "l"):
+            self.mode = "list"
+            self.on_pick(self.menu[self.menu_i])
+        elif k in ("\x1b", "q", "h"):
+            self.mode = "list"
+
+    def key_list(self, k):
+        r = self.row()
+        accs = list(store.accounts())
+        if k in ("j", curses.KEY_DOWN):
+            self.move(1)
+        elif k in ("k", curses.KEY_UP):
+            self.move(-1)
+        elif k == "g":
+            self.move(-10 ** 6)
+        elif k == "G":
+            self.move(10 ** 6)
+        elif k in ("\n", "\r", curses.KEY_ENTER, "l", curses.KEY_RIGHT):
+            self.open(True)
+        elif k in (" ", "o"):
+            self.open(False)
+        elif k in ("\x0e", "\x10"):  # ctrl-n / ctrl-p, sent by leader j / k
+            ids = [x["id"] for x in self.view]
+            if self.current in ids:
+                self.sel = self.current
+            self.move(1 if k == "\x0e" else -1)
+            self.open(True)
+        elif isinstance(k, str) and k.isdigit() and k != "0":
+            if int(k) <= len(self.view):
+                self.sel = self.view[int(k) - 1]["id"]
+                self.open(True)
+        elif k == "n":
+            self.create()
+        elif k == "N":
+            self.ask("dir: ", lambda v: v and self.create(cwd=v), self.cwd + "/")
+        elif k == "s":
+            self.create("shell")
+        elif k == "S":
+            self.ask("ssh ", lambda v: v and self.create("ssh", host=v))
+        elif k == "r" and r:
+            self.ask("name: ", lambda v: v and (store.update(
+                r["id"], title=v, tsrc="user"), self.poll()), r["title"])
+        elif k in ("d", "x") and r:
+            what = "close" if r["state"] == "open" else "delete record of"
+            self.confirm(f"{what} '{r['title'][:14]}'? y/n", self.do_delete)
+        elif k == "a" and r:
+            if r["kind"] != "claude":
+                self.say("only Claude chats have an account")
+            else:
+                self.pick("move chat to account", accs, self.do_switch,
+                          accs.index(r["account"]) if r["account"] in accs else 0)
+        elif k == "A":
+            self.account = accs[(accs.index(self.account) + 1) % len(accs)]
+            self.say(f"new chats use {self.account}")
+        elif k == "u":
+            opts = [None] + self.users()
+            self.set_user(opts[(opts.index(self.user) + 1) % len(opts)
+                               if self.user in opts else 0] or "")
+        elif k == "U":
+            self.ask("user: ", self.set_user)
+        elif k == "m" and r:
+            self.ask("give to user: ", lambda v: v and (store.update(
+                r["id"], user=v), self.poll()))
+        elif k == "/":
+            def live(v):
+                self.filter = v
+                self.rebuild()
+            self.ask("/", live, self.filter, live=True)
+        elif k == "\x1b":
+            self.filter = ""
+            self.rebuild()
+        elif k in ("H", "R"):
+            self.history = not self.history
+            self.rebuild()
+        elif k == "?":
+            self.mode = "help"
+        elif k == "q":
+            mux.destroy_ui(self.ui)
+            raise SystemExit(0)
+
+    # -- drawing ------------------------------------------------------------
+    def put(self, y, x, s, attr=0):
+        h, w = self.scr.getmaxyx()
+        if 0 <= y < h and x < w:
+            try:
+                self.scr.addstr(y, x, s[:max(0, w - x)], attr)
+            except curses.error:
+                pass
+
+    def bullet(self, r):
+        C = curses.color_pair
+        if r["state"] != "open":
+            return "·", C(5)
+        s = self.status.get(r["id"], "idle")
+        return {"working": (SPIN[self.tick % len(SPIN)], C(3)),
+                "done": ("●", C(1) | curses.A_BOLD),
+                "waiting": ("●", C(2) | curses.A_BOLD),
+                "limit": ("!", C(4) | curses.A_BOLD)}.get(s, ("○", C(5)))
+
+    def tag(self, r):
+        if r["kind"] != "claude":
+            return "sh" if r["kind"] == "shell" else "ssh"
+        m = re.search(r"(\d+)$", r["account"])
+        return "c" + m.group(1) if m else r["account"][:3]
+
+    def draw(self):
+        scr, C = self.scr, curses.color_pair
+        scr.erase()
+        h, w = scr.getmaxyx()
+        dim = C(5)
+        self.put(0, 1, "scl", C(6) | curses.A_BOLD)
+        self.put(0, 5, (self.user or "all chats")[:w - 14], curses.A_BOLD)
+        self.put(0, max(6, w - len(self.account) - 1), self.account, dim)
+        n = {}
+        for r in self.view:
+            if r["state"] == "open":
+                s = self.status.get(r["id"], "idle")
+                n[s] = n.get(s, 0) + 1
+        x = 1
+        for txt, attr in ((f"{sum(n.values())} open", dim),
+                          (f"  ● {n.get('done', 0)} done", C(1)),
+                          (f"  ● {n.get('waiting', 0)} asking", C(2))):
+            self.put(1, x, txt, attr)
+            x += len(txt)
+        self.put(2, 0, "─" * w, dim)
+        if self.mode == "help":
+            for i, line in enumerate(HELP.format(lead=self.cfg["leader"]).splitlines()):
+                self.put(3 + i, 0, line, dim if line.startswith("  ") else curses.A_BOLD)
+            scr.refresh()
+            return
+        top, room = 3, max(1, h - 6)
+        ids = [r["id"] for r in self.view]
+        i = ids.index(self.sel) if self.sel in ids else 0
+        start = max(0, min(i - room // 2, len(ids) - room))
+        many = not self.user and len(self.users()) > 1
+        for y, r in enumerate(self.view[start:start + room]):
+            sel = r["id"] == self.sel
+            base = curses.A_REVERSE if sel else 0
+            closed = r["state"] != "open"
+            self.put(top + y, 0, " " * w, base)
+            if r["id"] == self.current:
+                self.put(top + y, 0, "▌", C(6) | base)
+            b, battr = self.bullet(r)
+            self.put(top + y, 1, b, battr | base)
+            when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
+            right = f"{self.tag(r)} {age(when):>3}"
+            title = (f"{r['user']}: " if many else "") + r["title"]
+            room_t = w - 4 - len(right)
+            if len(title) > room_t:
+                title = title[:max(0, room_t - 1)] + "…"
+            attr = base | (dim if closed and not sel else 0)
+            if self.status.get(r["id"]) in ("done", "waiting") and not closed:
+                attr |= curses.A_BOLD
+            self.put(top + y, 3, title, attr)
+            self.put(top + y, w - len(right) - 1, right, base if sel else dim)
+        if not self.view:
+            self.put(top + 1, 2, "no chats here yet", dim)
+            self.put(top + 2, 2, "press n to start one", dim)
+        self.put(h - 3, 0, "─" * w, dim)
+        if self.mode == "menu":
+            self.put(max(top, h - 4 - len(self.menu)), 0, " " * w)
+            self.put(max(top, h - 4 - len(self.menu)), 1, self.prompt, curses.A_BOLD)
+            for j, item in enumerate(self.menu):
+                self.put(h - 3 - len(self.menu) + j, 0, " " * w)
+                self.put(h - 3 - len(self.menu) + j, 1, f" {j + 1} {item} ",
+                         curses.A_REVERSE if j == self.menu_i else 0)
+            self.put(h - 2, 1, "enter pick · esc cancel", dim)
+        elif self.mode == "input":
+            line = self.prompt + self.buf
+            self.put(h - 2, 1, line[-(w - 3):] + "▏", curses.A_BOLD)
+            self.put(h - 1, 1, "enter ok · esc cancel", dim)
+        elif self.mode == "confirm":
+            self.put(h - 2, 1, self.prompt, C(2) | curses.A_BOLD)
+        else:
+            if time.time() < self.msg_until:
+                self.put(h - 2, 1, self.msg, C(2))
+            else:
+                bits = [self.filter and f"/{self.filter}", self.history and "history"]
+                self.put(h - 2, 1, " · ".join(b for b in bits if b)
+                         or "n new · ⏎ open · / find", dim)
+            self.put(h - 1, 1, f"? help · {self.cfg['leader']} w switch", dim)
+        scr.refresh()
+
+    def loop(self):
+        self.scr.timeout(120)
+        while True:
+            try:
+                k = self.scr.get_wch()
+            except curses.error:
+                k = None
+            if k == curses.KEY_RESIZE:
+                k = None
+            if k is not None:
+                self.key(k)
+            if time.time() - self.last_poll > 1:
+                self.poll()
+            self.tick = int(time.time() * 8)
+            self.draw()
+
+
+def run(user, account, open_id):
+    locale.setlocale(locale.LC_ALL, "")
+    os.environ.setdefault("ESCDELAY", "25")
+
+    def go(scr):
+        curses.curs_set(0)
+        curses.use_default_colors()
+        grey = 244 if curses.COLORS >= 256 else curses.COLOR_WHITE
+        for i, c in enumerate((curses.COLOR_GREEN, curses.COLOR_YELLOW,
+                               curses.COLOR_CYAN, curses.COLOR_RED, grey,
+                               curses.COLOR_BLUE), 1):
+            curses.init_pair(i, c, -1)
+        Sidebar(scr, user, account, open_id).loop()
+
+    try:
+        curses.wrapper(go)
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        return 1
+    except Exception:
+        import traceback
+        store.log(traceback.format_exc())
+        return 1
+    return 0
