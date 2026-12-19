@@ -2,6 +2,7 @@
 import os
 import re
 import socket
+import subprocess
 
 from . import store
 
@@ -39,18 +40,48 @@ def at_prompt(r, p):
     return r["kind"] == "shell" and p["cmd"] in SHELLS
 
 
+_fg = {}  # (pane, program name) -> agent or None, so ps runs once per program
+
+
+def _agent_from_ps(tty):
+    """Look at the command lines of what runs in front on a terminal."""
+    try:
+        out = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty.replace("/dev/", "")],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        stat, _, args = line.strip().partition(" ")
+        words = args.split()
+        if "+" not in stat or not words:  # + marks the foreground programs
+            continue
+        name = os.path.basename(words[0]).lstrip("-")
+        if name in AGENT_CMDS:
+            return name
+        # run through node, or under the name of its version file
+        m = re.search(r"/claude/versions/|claude-code|@openai/codex|/codex[-/]", args)
+        if m:
+            return "codex" if "codex" in m.group(0) else "claude"
+    return None
+
+
 def agent_in(r, p):
     """The agent typed by hand into a terminal tab ("claude", "codex"), told
-    by the program running in front there. None if there is none."""
-    if r["kind"] != "shell":
+    by the program running in front there. None if there is none.
+
+    tmux's name for that program is enough on Linux. On macOS Claude shows
+    up under its version number ("2.1.34"), and an npm install shows up as
+    "node", so anything unfamiliar is looked up once with ps."""
+    if r["kind"] != "shell" or p["cmd"] in SHELLS:
         return None
     if p["cmd"] in AGENT_CMDS:
         return p["cmd"]
-    # installed through node: the program is "node", but Claude marks its
-    # window title with a leading symbol
-    if p["cmd"] in ("node", "bun") and re.match(r"^[^\w\s/~\[(]+ ", p["title"] or ""):
-        return "claude"
-    return None
+    key = (p["pane"], p["cmd"])
+    if key not in _fg:
+        if len(_fg) > 500:
+            _fg.clear()
+        _fg[key] = _agent_from_ps(p.get("tty", "")) if p.get("tty") else None
+    return _fg[key]
 
 
 def limit(text):

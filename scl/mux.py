@@ -155,7 +155,7 @@ PANE_FMT = "\t".join(["#{pane_id}", "#{@scl_id}", "#{pane_dead}", "#{window_id}"
                       "#{session_name}", "#{pane_active}", "#{window_zoomed_flag}",
                       "#{pane_width}x#{pane_height}", "#{window_width}x#{window_height}",
                       "#{pane_current_command}",
-                      "#{pane_current_path}", "#{pane_title}"])
+                      "#{pane_current_path}", "#{pane_tty}", "#{pane_title}"])
 
 
 def panes():
@@ -163,11 +163,12 @@ def panes():
     out = []
     for line in tmux("list-panes", "-a", "-F", PANE_FMT).splitlines():
         p = line.split("\t")
-        if len(p) >= 12:
+        if len(p) >= 13:
             out.append({"pane": p[0], "id": p[1], "dead": p[2] == "1",
                         "win": p[3], "sess": p[4], "active": p[5] == "1",
                         "zoom": p[6] == "1", "size": p[7], "wsize": p[8],
-                        "cmd": p[9], "path": p[10], "title": p[11]})
+                        "cmd": p[9], "path": p[10], "tty": p[11],
+                        "title": "\t".join(p[12:])})
     return out
 
 
