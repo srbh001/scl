@@ -33,6 +33,7 @@ HELP = """\
   m         move chat to a project
   /         filter        esc  clear
   H         closed chats (resume)
+  R         new Claude chat on a remote
   q         quit (chats keep running)
 
  from anywhere: {lead} then
@@ -40,6 +41,7 @@ HELP = """\
   j/k next / previous chat
   n   new chat       a  switch account
   t   new terminal   c  Claude in this terminal
+  r   new Claude chat on a remote
   z   hide/show panel
   q   quit           [  scroll
   backspace  send a real {lead}
@@ -315,6 +317,23 @@ class Sidebar:
                 self.rebuild()
                 self.open(True)
 
+    def connect(self):
+        """Pick a remote, then a folder there, and start a Claude chat in it."""
+        names = list(remote.remotes())
+        if not names:
+            return self.say("first: scl remote add NAME user@host", 8)
+
+        def folder(host):
+            last = [r["cwd"] for r in self.rows
+                    if r["kind"] == "remote" and r["host"] == host and r["cwd"]]
+            self.ask(f"{host} dir: ", lambda v: v and self.create_remote(
+                host, v, "claude"), last[-1] if last else "~")
+
+        if len(names) == 1:
+            folder(names[0])
+        else:
+            self.pick("remote machine", names, folder)
+
     def ask(self, prompt, on_done, initial="", live=False):
         self.mode, self.prompt, self.buf = "input", prompt, initial
         self.on_done, self.live = on_done, live
@@ -523,9 +542,11 @@ class Sidebar:
         elif k == "\x1b":
             self.filter = ""
             self.rebuild()
-        elif k in ("H", "R"):
+        elif k == "H":
             self.history = not self.history
             self.rebuild()
+        elif k == "R":
+            self.connect()
         elif k == "?":
             self.mode = "help"
         elif k == "q":

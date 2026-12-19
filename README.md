@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/scl.svg" alt="scl: a side panel listing agent chats with status bullets, next to the selected chat" width="820">
+</p>
+
 # scl
 
 A side panel for many agent chats in one terminal. The left pane lists your
@@ -91,9 +95,13 @@ Change the leader, panel width or the claude command in `~/.scl/config`.
 - `d` hides the chat in your panel and leaves it running on the remote. `x`
   stops it on the remote.
 
+`R` (or leader `r`) starts a Claude chat on a remote: pick the machine, type
+the folder.
+
 Each machine keeps its own logins, chats and files. scl only reads the remote's
 chat list and sends it commands over ssh; no credentials or conversations move
-between machines. Chats keep running on the remote if your connection drops.
+between machines. Chats keep running on the remote if your connection drops. The
+exact exchange is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Accounts
 

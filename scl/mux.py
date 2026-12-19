@@ -87,6 +87,7 @@ bind-key Down send-keys -t "{{left}}" C-n
 bind-key Up send-keys -t "{{left}}" C-p
 bind-key n send-keys -t "{{left}}" n
 bind-key t send-keys -t "{{left}}" t
+bind-key r select-pane -t "{{left}}" \\; send-keys -t "{{left}}" R
 # in a terminal tab: start a tracked Claude chat right here
 bind-key c send-keys "~/.local/bin/scl claude" Enter
 bind-key a select-pane -t "{{left}}" \\; send-keys -t "{{left}}" a

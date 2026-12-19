@@ -83,7 +83,8 @@ def attach_cmd(name, rid):
 def install(name):
     """Copy this scl to the remote and report what it is missing."""
     tar = subprocess.run(["tar", "czf", "-", "--exclude", "__pycache__", "-C",
-                          str(ROOT), "bin", "scl"], capture_output=True).stdout
+                          str(ROOT), "bin", "scl"], capture_output=True,
+                         env={**os.environ, "COPYFILE_DISABLE": "1"}).stdout  # no macOS ._ files
     return sh(name, "mkdir -p ~/.scl-src ~/.local/bin && tar xzf - -C ~/.scl-src && "
               "ln -sf ~/.scl-src/bin/scl ~/.local/bin/scl && "
               'PATH="$HOME/.local/bin:$PATH"; for c in tmux python3 claude; do '

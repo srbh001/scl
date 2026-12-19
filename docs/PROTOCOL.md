@@ -1,0 +1,123 @@
+# How scl talks to another machine
+
+scl on your machine (the **local** side) shows and controls chats that run on
+another machine (the **remote** side). This page describes exactly what passes
+between them.
+
+## The idea
+
+- Both machines run the same scl. The remote keeps its own tmux server, its own
+  Claude logins, its own hooks and its own `~/.scl/sessions.tsv`.
+- The local side never reads the remote's files. It runs `scl` commands on the
+  remote over ssh and reads their output.
+- Nothing is copied between machines except scl's own code, once, at setup. No
+  credentials, conversations or project files move.
+- There is no daemon and no open port. Everything rides on ssh, so access is
+  whatever your ssh access already is.
+
+## Transport
+
+Every request is one ssh command:
+
+    ssh -o ControlMaster=auto -o ControlPath=~/.scl/cm-%C -o ControlPersist=300 \
+        -o ConnectTimeout=8 -o BatchMode=yes -- TARGET \
+        'PATH="$HOME/.local/bin:$PATH" scl <command> <args>'
+
+- `ControlMaster` keeps one connection per remote open and reuses it, so a
+  request costs a few milliseconds instead of a full ssh login. It closes 5
+  minutes after last use.
+- `BatchMode=yes` means ssh never stops to ask for a password. Key or agent
+  login must already work. Attaching to a chat does not use `BatchMode`.
+- `--` stops a target from being read as an ssh option.
+- Host key checking is whatever your ssh configuration says.
+
+## Setup (`scl remote add NAME TARGET`)
+
+1. The name and target are checked (a name is letters, digits, `.`, `_`, `-`;
+   a target may not start with `-`) and saved in `~/.scl/remotes.tsv`.
+2. The local scl packs its own `bin/` and `scl/` folders with tar and pipes
+   them to the remote, which unpacks them into `~/.scl-src` and links
+   `~/.local/bin/scl` to it. Both sides therefore run the same version.
+3. The remote reports any of `tmux`, `python3`, `claude` it cannot find.
+4. The local side runs `scl accounts` there and prints the result.
+
+Run `scl remote add` again after updating scl to update the remote.
+
+## Requests
+
+| Request | Sent when | Effect on the remote | Reply |
+| --- | --- | --- | --- |
+| `scl dump` | every 3 seconds | tidies its own records (see below) | the chat list |
+| `scl new -d DIR [--shell]` | `n`, `N`, `R`, `t` | starts a chat in `DIR` | the new chat id |
+| `scl attach ID` | opening a chat | shows that chat in the ssh terminal | the live screen |
+| `scl switch ID ACCOUNT` | `a` | restarts the chat under another of the remote's logins | nothing, or an error |
+| `scl close ID` | `x` | stops the chat | nothing, or an error |
+| `scl accounts` | setup | none | account names and login emails |
+
+Arguments are shell-quoted by the local side. A non-zero exit code means the
+request failed, and the last line of stderr is shown in the panel.
+
+## The chat list (`scl dump`)
+
+Plain text, one record per line, fields separated by tabs:
+
+    V   1
+    A   claude1
+    A   claude2
+    S   34b3cc  webapp  claude1  claude  Fix login redirect  /home/u/webapp  done  1797659400.33  0
+
+| Line | Fields |
+| --- | --- |
+| `V` | protocol version. A reply that does not start with it is treated as "unreachable". |
+| `A` | one account name the remote has |
+| `S` | chat id, project, account, kind (`claude` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message) |
+
+Status is one of `idle`, `working`, `waiting` (the agent asked something),
+`done` (finished).
+
+Before answering, the remote does the housekeeping a side panel would do:
+marks chats whose process has exited as closed, corrects a status from what is
+on the chat's screen (for example an interrupted run), and removes viewers
+whose ssh connection died. Only open chats are listed.
+
+## What the local side does with the list
+
+- Each `S` line becomes a row in the local `sessions.tsv` with kind `remote`,
+  the remote's name as host, and the remote chat id. The project is shown as
+  `NAME:project`.
+- A status is copied to the local status file only when its timestamp changes.
+  So when you look at a finished chat and the bullet clears, it stays cleared
+  until the remote reports something new.
+- A remote chat that is no longer listed is marked closed locally.
+- A row you hid (`d`) is skipped: it stays hidden and the remote is not told.
+  `scl remote unhide NAME` removes those markers.
+- A failed request marks the remote "offline" in the panel. Its rows stay.
+
+## Opening a chat (`scl attach ID`)
+
+The local pane runs `ssh -t TARGET scl attach ID`. On the remote, `attach`:
+
+1. restarts the chat first if it had been closed (Claude resumes the saved
+   conversation);
+2. creates a throwaway tmux session `view-<pid>` and links the chat's window
+   into it;
+3. attaches to that session, so the chat is drawn at the size of your pane;
+4. removes the throwaway session when you leave. The chat keeps running.
+
+If the connection drops, the chat is unaffected; opening it again reattaches.
+
+## Trust
+
+- The remote trusts the local side completely: it is your ssh login.
+- The local side treats replies as untrusted data. Chat ids must be six hex
+  digits, statuses must be one of the four above, account names must match the
+  name pattern, text is cut to 200 characters and stripped of control
+  characters, and at most 400 lines are read. No field of a reply is used to
+  build a command that runs locally.
+- While attached, the remote draws inside that one pane, as in any ssh session.
+
+## Versions
+
+The `V` line is `1`. A change that alters the meaning of existing fields will
+raise it; new fields are added at the end of a line and ignored by older
+readers.

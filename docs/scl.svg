@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" width="880" height="380" role="img" aria-label="scl: a side panel listing agent chats with status bullets, next to the selected chat">
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .dim { fill: #7d8590; } .fg { fill: #e6edf3; } .b { font-weight: 700; }
+    .blue { fill: #58a6ff; } .green { fill: #3fb950; } .yellow { fill: #d29922; }
+    .red { fill: #f85149; } .cyan { fill: #39c5cf; }
+  </style>
+  <rect x="1" y="1" width="878" height="378" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <circle cx="24" cy="22" r="6" fill="#f85149"/><circle cx="44" cy="22" r="6" fill="#d29922"/><circle cx="64" cy="22" r="6" fill="#3fb950"/>
+  <text x="440" y="27" text-anchor="middle" class="dim">scl</text>
+  <line x1="2" y1="42" x2="878" y2="42" stroke="#30363d"/>
+  <line x1="292" y1="42" x2="292" y2="378" stroke="#30363d"/>
+
+  <!-- side panel -->
+  <text x="16" y="68"><tspan class="blue b">scl</tspan><tspan class="fg b" dx="10">all projects</tspan></text>
+  <text x="276" y="68" text-anchor="end" class="dim">claude2</text>
+  <text x="16" y="88"><tspan class="dim">5 open</tspan><tspan class="green" dx="12">● 1 done</tspan><tspan class="yellow" dx="12">● 1 asking</tspan></text>
+  <line x1="2" y1="100" x2="292" y2="100" stroke="#30363d"/>
+
+  <text x="16" y="124" class="blue b">webapp</text>
+  <rect x="2" y="132" width="290" height="40" fill="#1f2937"/>
+  <rect x="2" y="132" width="4" height="40" fill="#58a6ff"/>
+  <text x="16" y="149"><tspan class="green b">●</tspan><tspan class="fg b" dx="8">Fix login redirect loop</tspan></text>
+  <text x="34" y="166" class="dim">claude1 · 2m · finished</text>
+  <text x="16" y="191"><tspan class="cyan">⠹</tspan><tspan class="fg" dx="8">Migrate billing tables</tspan></text>
+  <text x="34" y="208" class="dim">claude2 · now · working</text>
+  <text x="16" y="233"><tspan class="yellow b">●</tspan><tspan class="fg b" dx="8">Add rate limiting</tspan></text>
+  <text x="34" y="250" class="dim">claude1 · 1m · asking you</text>
+
+  <text x="16" y="278" class="blue b">prod:api</text>
+  <text x="16" y="299"><tspan class="red b">!</tspan><tspan class="fg" dx="8">Tune slow queries</tspan></text>
+  <text x="34" y="316" class="dim">claude3 · 9m · limit reached</text>
+  <text x="16" y="341"><tspan class="dim">○</tspan><tspan class="fg" dx="8">term deploy</tspan></text>
+  <text x="34" y="358" class="dim">terminal · 20m</text>
+
+  <!-- chat pane -->
+  <text x="312" y="72" class="dim">❯ the login page redirects forever after sign-in</text>
+  <text x="312" y="104" class="fg">● The callback kept the old <tspan class="cyan">next=</tspan> value, so it</text>
+  <text x="312" y="122" class="fg">  sent you back to /signin. I fixed the check in</text>
+  <text x="312" y="140" class="fg">  <tspan class="cyan">auth/callback.py</tspan> and added a test.</text>
+  <text x="312" y="172" class="green">  ✓ 14 tests passed</text>
+  <text x="312" y="204" class="dim">✻ Worked for 48s</text>
+  <rect x="306" y="226" width="558" height="34" rx="6" fill="none" stroke="#30363d"/>
+  <text x="320" y="248" class="dim">❯ <tspan class="fg">▏</tspan></text>
+
+  <text x="312" y="300" class="fg b">One panel for every agent chat.</text>
+  <text x="312" y="322" class="dim">See which finished, which need you, switch in a keystroke.</text>
+  <text x="312" y="350" class="dim"><tspan class="fg">Ctrl-w w</tspan> panel ↔ chat  ·  <tspan class="fg">n</tspan> new  ·  <tspan class="fg">a</tspan> account  ·  <tspan class="fg">R</tspan> remote</text>
+</svg>
