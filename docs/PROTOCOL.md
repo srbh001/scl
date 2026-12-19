@@ -41,7 +41,10 @@ Every request is one ssh command:
 3. The remote reports any of `tmux`, `python3`, `claude` it cannot find.
 4. The local side runs `scl accounts` there and prints the result.
 
-Run `scl remote add` again after updating scl to update the remote.
+Updates use the same step. When the fingerprint in a `dump` reply differs from
+the local code, the local panel repeats step 2 once (unless `auto_update=off`),
+and `scl update` repeats it for every remote. The local copy is always the one
+that wins.
 
 ## Requests
 
@@ -53,6 +56,7 @@ Run `scl remote add` again after updating scl to update the remote.
 | `scl switch ID ACCOUNT` | `a` | restarts the chat under another of the remote's logins | nothing, or an error |
 | `scl close ID` | `x` | stops the chat | nothing, or an error |
 | `scl accounts` | setup | none | account names and login emails |
+| `scl lsdir PATH` | the folder picker | none | the absolute path, then one line per sub-folder (`g name` if it is a git repo, `- name` if not) |
 
 Arguments are shell-quoted by the local side. A non-zero exit code means the
 request failed, and the last line of stderr is shown in the panel.
@@ -61,14 +65,14 @@ request failed, and the last line of stderr is shown in the panel.
 
 Plain text, one record per line, fields separated by tabs:
 
-    V   1
+    V   1   3f9c2a71b0de
     A   claude1
     A   claude2
     S   34b3cc  webapp  claude1  claude  Fix login redirect  /home/u/webapp  done  1797659400.33  0
 
 | Line | Fields |
 | --- | --- |
-| `V` | protocol version. A reply that does not start with it is treated as "unreachable". |
+| `V` | protocol version, then a fingerprint of the remote's scl code. A reply that does not start with `V` is treated as "unreachable". |
 | `A` | one account name the remote has |
 | `S` | chat id, project, account, kind (`claude` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message) |
 

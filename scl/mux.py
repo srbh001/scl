@@ -19,8 +19,12 @@ from . import remote, store
 
 SOCK = os.environ.get("SCL_SOCKET", "scl")
 SCL_BIN = str(Path(__file__).resolve().parent.parent / "bin" / "scl")
-HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse",
                "PermissionRequest", "Notification", "Stop", "SessionEnd"]
+# These fire on every prompt and tool call, so Claude must not wait for them.
+# The rest are rare and stay ordered. (After a tool runs, "working" comes back
+# from reading the screen, which is why PostToolUse is not hooked.)
+BACKGROUND = {"UserPromptSubmit", "PreToolUse"}
 # variables of a surrounding Claude session that must not leak into chats
 SCRUB = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID",
          "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID", "CLAUDE_EFFORT",
@@ -107,8 +111,9 @@ if-shell "test -f {extra}" "source-file {extra}"
 
 def write_hooks():
     h = {"type": "command", "command": f"{shlex.quote(SCL_BIN)} hook", "timeout": 5}
-    store.HOOKS.write_text(json.dumps(
-        {"hooks": {ev: [{"hooks": [h]}] for ev in HOOK_EVENTS}}, indent=1))
+    store.HOOKS.write_text(json.dumps({"hooks": {
+        ev: [{"hooks": [dict(h, **{"async": True}) if ev in BACKGROUND else h]}]
+        for ev in HOOK_EVENTS}}, indent=1))
 
 
 def ensure_server():

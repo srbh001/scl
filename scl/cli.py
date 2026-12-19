@@ -42,8 +42,10 @@ def cmd_ui(a):
 
 def cmd_blank(a):
     lead = store.config()["leader"]
-    text = ["no chat open", "", "n      new Claude chat", "enter  open the selected chat",
-            "?      all keys", "", f"{lead} w   jump between panel and chat"]
+    text = ["no chat open", "", "n      new Claude chat", "N      new chat in a folder",
+            "R      new chat on a remote machine", "t      terminal tab",
+            "enter  open the selected chat", "?      all keys", "",
+            f"{lead} w   jump between panel and chat"]
 
     def draw(*_):
         try:
@@ -263,7 +265,7 @@ def cmd_kill(a):
 def cmd_dump(a):
     """Print this machine's open chats and their state, one per line."""
     store.init()
-    print("V\t1")
+    print(f"V\t1\t{remote.code_version()}")
     for n in store.accounts():
         print(f"A\t{n}")
     rows = [r for r in store.load() if r["state"] == "open" and r["kind"] != "remote"]
@@ -306,6 +308,37 @@ def cmd_dump(a):
             n, att, made = (line.split("\t") + ["", "0"])[:3]
             if n.startswith("view-") and att == "0" and now - int(made or 0) > 15:
                 mux.tmux("kill-session", "-t", f"={n}")
+    return 0
+
+
+def cmd_lsdir(a):
+    """Folders inside a path, for the folder picker on another machine."""
+    from . import pick
+    p, dirs = pick.lsdir(a.path)
+    print(p)
+    for name, git in dirs:
+        print(f"{'g' if git else '-'} {store.clean(name)}")
+    return 0
+
+
+def cmd_pick(a):
+    from . import pick
+    return pick.run(a.host, a.start, a.title, a.out)
+
+
+def cmd_update(a):
+    """Update this scl from git, then push the same code to every remote."""
+    if (remote.ROOT / ".git").exists():
+        r = subprocess.run(["git", "-C", str(remote.ROOT), "pull", "--ff-only"],
+                           capture_output=True, text=True)
+        print((r.stdout + r.stderr).strip().splitlines()[-1] if r.stdout + r.stderr
+              else "git pull: no output")
+    else:
+        print("this copy is not a git checkout (it is updated from another machine)")
+    for name in remote.remotes():
+        rc, out, err = remote.install(name)
+        print(f"{name}: {'updated' if not rc else 'failed: ' + (err or out.strip())}")
+    print("restart scl (q, then scl) to run the new version here")
     return 0
 
 
@@ -438,6 +471,15 @@ def main(argv=None):
     s.add_argument("name", nargs="?")
     s.add_argument("target", nargs="?")
     s.set_defaults(fn=cmd_remote)
+    s = sub.add_parser("update", help="update scl here (git pull) and on every remote")
+    s.set_defaults(fn=cmd_update)
+    s = sub.add_parser("lsdir")
+    s.add_argument("path")
+    s.set_defaults(fn=cmd_lsdir)
+    s = sub.add_parser("_pick")
+    for x in ("host", "start", "title", "out"):
+        s.add_argument("--" + x, default="")
+    s.set_defaults(fn=cmd_pick)
     s = sub.add_parser("dump")
     s.set_defaults(fn=cmd_dump)
     for name, fn, extra in (("attach", cmd_attach, ()), ("close", cmd_close, ()),

@@ -4,7 +4,16 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from scl.cli import main  # noqa: E402
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["hook"]:
+        # Claude Code runs this on every prompt and tool call: load as little
+        # as possible, and never let a failure reach the agent.
+        try:
+            from scl import hook
+            hook.main()
+        except Exception:
+            pass
+        sys.exit(0)
+    from scl.cli import main
     sys.exit(main())

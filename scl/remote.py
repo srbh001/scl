@@ -80,6 +80,15 @@ def attach_cmd(name, rid):
     return shlex.join([SSH, "-t", *opts(), "--", target, f"{RSCL} attach {rid}"])
 
 
+def code_version():
+    """Fingerprint of this scl's code, to tell when a remote has another one."""
+    import hashlib
+    h = hashlib.sha1()
+    for f in [ROOT / "bin" / "scl", *sorted((ROOT / "scl").glob("*.py"))]:
+        h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
 def install(name):
     """Copy this scl to the remote and report what it is missing."""
     tar = subprocess.run(["tar", "czf", "-", "--exclude", "__pycache__", "-C",

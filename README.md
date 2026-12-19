@@ -24,6 +24,7 @@ Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
     scl resume [-p PROJECT] [ID]   # list closed chats, or reopen one
     scl import             # add past Claude conversations as closed chats
     scl accounts           # show logins; `scl accounts NAME DIR` adds one
+    scl update             # git pull here, then push the same code to every remote
     scl kill-server        # stop every chat
 
 ### Keys
@@ -95,8 +96,14 @@ Change the leader, panel width or the claude command in `~/.scl/config`.
 - `d` hides the chat in your panel and leaves it running on the remote. `x`
   stops it on the remote.
 
-`R` (or leader `r`) starts a Claude chat on a remote: pick the machine, type
-the folder.
+`R` (or leader `r`) starts a Claude chat on a remote: pick the machine, then
+the folder in a popup. `N` uses the same popup for local folders: type to
+filter, `enter` goes into the highlighted folder, `enter` on "use this folder"
+chooses it, backspace goes up.
+
+Remotes stay on your version: when the panel sees a remote running different
+scl code it pushes its own copy there (set `auto_update=off` in `~/.scl/config`
+to stop that). `scl update` does it by hand after a `git pull`.
 
 Each machine keeps its own logins, chats and files. scl only reads the remote's
 chat list and sends it commands over ssh; no credentials or conversations move
@@ -124,6 +131,10 @@ On terms of service, as read in December 2026:
   you may not share account credentials or "make your Account available to
   anyone else". scl therefore organises chats by project, not by person. Each
   person should use their own subscription, or a Team/Enterprise seat.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
 
 ## Security notes
 

@@ -85,6 +85,7 @@ class Sidebar:
         self.prompt, self.buf, self.on_done, self.live = "", "", None, False
         self.menu, self.menu_i, self.on_pick = [], 0, None
         self.rerr, self.raccts, self.rts, self.rlimit = {}, {}, {}, set()
+        self.pushed, self.last_key = set(), 0
         threading.Thread(target=self.sync_loop, daemon=True).start()
         self.tick = 0
         self.last_poll = 0
@@ -187,6 +188,12 @@ class Sidebar:
             self.rerr[name] = (err or "unreachable")[:60]
             return
         self.rerr.pop(name, None)
+        theirs = out.split("\n", 1)[0].split("\t")[2:3]
+        if (theirs != [remote.code_version()] and name not in self.pushed
+                and self.cfg.get("auto_update") != "off"):
+            self.pushed.add(name)  # once per run: keep the remote on our version
+            rc, _, err = remote.install(name)
+            self.say(f"{name}: " + ("scl updated" if not rc else f"update failed {err}"), 6)
         local = {r["sid"]: r for r in store.load()
                  if r["kind"] == "remote" and r["host"] == name}
         accts, alive = [], set()
@@ -274,7 +281,38 @@ class Sidebar:
             mux.spawn(r)
             self.plist = None
         mux.show(r["id"], self.win, self.pane, focus, self.plist)
-        self.poll()
+        # draw at once; the full refresh follows on the next idle tick
+        self.current, self.focused, self.last_poll = r["id"], focus, 0
+
+    def choose_folder(self, title, start, host=""):
+        """Centred popup folder picker. Returns a path, "" if cancelled, or
+        None if a popup cannot be shown here."""
+        out = store.HOME / f".pick-{os.getpid()}"
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        client = mux.tmux("list-clients", "-t", self.ui, "-F", "#{client_name}")
+        if not client:
+            return None
+        cmd = shlex.join(["env", f"SCL_HOME={store.HOME}", f"SCL_SSH={remote.SSH}",
+                          mux.SCL_BIN, "_pick", "--host", host, "--start", start,
+                          "--title", title, "--out", str(out)])
+        mux.tmux("display-popup", "-E", "-c", client.splitlines()[0], "-w", "70%",
+                 "-h", "70%", cmd)
+        end = time.time() + 600
+        while not out.exists() and time.time() < end:
+            if time.time() - self.last_poll > 3 and not mux.tmux(
+                    "list-clients", "-t", self.ui, "-F", "#{client_name}"):
+                return ""
+            time.sleep(0.05)
+        try:
+            path = out.read_text().strip()
+            out.unlink()
+        except OSError:
+            return None
+        self.scr.clearok(True)
+        return path
 
     def create(self, kind="claude", cwd=None, host=""):
         # no directory given: stay in the project of the selected chat
@@ -326,8 +364,13 @@ class Sidebar:
         def folder(host):
             last = [r["cwd"] for r in self.rows
                     if r["kind"] == "remote" and r["host"] == host and r["cwd"]]
-            self.ask(f"{host} dir: ", lambda v: v and self.create_remote(
-                host, v, "claude"), last[-1] if last else "~")
+            start = os.path.dirname(last[-1]) if last else "~"
+            path = self.choose_folder("New Claude chat", start, host)
+            if path:
+                self.create_remote(host, path, "claude")
+            elif path is None:
+                self.ask(f"{host} dir: ", lambda v: v and self.create_remote(
+                    host, v, "claude"), last[-1] if last else "~")
 
         if len(names) == 1:
             folder(names[0])
@@ -489,7 +532,12 @@ class Sidebar:
         elif k == "n":
             self.create()
         elif k == "N":
-            self.ask("dir: ", lambda v: v and self.create(cwd=v), self.cwd + "/")
+            path = self.choose_folder("New Claude chat", os.path.dirname(
+                r["cwd"]) if r and r["kind"] != "remote" and r["cwd"] else self.cwd)
+            if path:
+                self.create(cwd=path)
+            elif path is None:
+                self.ask("dir: ", lambda v: v and self.create(cwd=v), self.cwd + "/")
         elif k in ("t", "s"):
             self.create("shell")
         elif k == "c":
@@ -672,7 +720,7 @@ class Sidebar:
             else:
                 bits = [self.filter and f"/{self.filter}", self.history and "history"]
                 self.put(h - 2, 1, " · ".join(b for b in bits if b)
-                         or "n new · t terminal · / find", dim)
+                         or "n new · N folder · R remote", dim)
             self.put(h - 1, 1, f"? help · {self.cfg['leader']} w switch", dim)
         scr.refresh()
 
@@ -686,8 +734,11 @@ class Sidebar:
             if k == curses.KEY_RESIZE:
                 k = None
             if k is not None:
+                self.last_key = time.time()
                 self.key(k)
-            if time.time() - self.last_poll > 1:
+            # refresh once a second, but not in the middle of a burst of keys
+            if (time.time() - self.last_poll > 1
+                    and time.time() - self.last_key > 0.25):
                 self.poll()
             self.tick = int(time.time() * 8)
             self.draw()

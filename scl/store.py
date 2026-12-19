@@ -1,7 +1,6 @@
 """On-disk state: the sessions TSV, accounts, per-session status files, config."""
 import fcntl
 import os
-import secrets
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,7 +19,8 @@ DEFAULT_DIR = Path("~/.claude").expanduser()
 # prompt (first message), agent (Claude named it), user (renamed by hand).
 FIELDS = ["id", "project", "account", "kind", "title", "tsrc", "cwd", "host",
           "sid", "created", "updated", "state"]
-DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34"}
+DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34",
+            "auto_update": "on"}
 
 
 def private():
@@ -188,6 +188,7 @@ def add(**kw):
     with _lock():
         rows = _read()
         ids = {r["id"] for r in rows}
+        import secrets
         while True:
             new = secrets.token_hex(3)
             if new not in ids:
