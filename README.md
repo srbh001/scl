@@ -24,18 +24,28 @@ Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
 
 ### Keys
 
-In the panel: `j`/`k` move, `enter` open, `n` new chat, `N` new chat in a
-directory, `s` shell, `S` ssh, `r` rename, `d` close, `a` move the chat to
+In the panel: `j`/`k` or the mouse wheel move, `enter` or a click opens, `n`
+new Claude chat in the same folder, `N` new chat in a directory, `t` terminal
+tab, `c` start Claude in that terminal, `S` ssh, `r` rename, `d` close, `a` move the chat to
 another account, `A` account for new chats, `p`/`P` project filter, `m` move
 the chat to a project, `/` filter, `H` closed chats, `?` help, `q` quit.
 
 From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
-`j`/`k` next/previous chat, `n` new chat, `a` switch account, `z` hide the
+`j`/`k` next/previous chat, `n` new chat, `t` new terminal, `c` start Claude
+in the terminal you are in, `a` switch account, `z` hide the
 panel, `[` scroll, `q` quit, `backspace` send a real `C-w`.
 
 A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
 directory, which is how a new project appears.
+
+A terminal tab is a normal shell. `cd` wherever you like, then leader `c` (or
+type `scl claude`) starts Claude there with full tracking; the tab moves to
+that folder's project. When Claude exits you are back at the shell and the
+conversation is kept as a closed chat.
+
+The tag on each row (`c1`, `c2`, ...) is the account the chat runs on. New
+chats use the account shown top right; `A` changes it and it is remembered.
 
 Change the leader, panel width or the claude command in `~/.scl/config`.
 

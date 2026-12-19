@@ -85,6 +85,9 @@ bind-key k send-keys -t "{{left}}" C-p
 bind-key Down send-keys -t "{{left}}" C-n
 bind-key Up send-keys -t "{{left}}" C-p
 bind-key n send-keys -t "{{left}}" n
+bind-key t send-keys -t "{{left}}" t
+# in a terminal tab: start a tracked Claude chat right here
+bind-key c send-keys "{shlex.quote(SCL_BIN)} claude" Enter
 bind-key a select-pane -t "{{left}}" \\; send-keys -t "{{left}}" a
 bind-key / select-pane -t "{{left}}" \\; send-keys -t "{{left}}" /
 bind-key ? select-pane -t "{{left}}" \\; send-keys -t "{{left}}" ?
@@ -119,7 +122,8 @@ def ensure_server():
 # -- panes -----------------------------------------------------------------
 
 PANE_FMT = "\t".join(["#{pane_id}", "#{@scl_id}", "#{pane_dead}", "#{window_id}",
-                      "#{session_name}", "#{pane_active}", "#{pane_title}"])
+                      "#{session_name}", "#{pane_active}", "#{pane_current_command}",
+                      "#{pane_current_path}", "#{pane_title}"])
 
 
 def panes():
@@ -127,10 +131,10 @@ def panes():
     out = []
     for line in tmux("list-panes", "-a", "-F", PANE_FMT).splitlines():
         p = line.split("\t")
-        if len(p) >= 7:
+        if len(p) >= 9:
             out.append({"pane": p[0], "id": p[1], "dead": p[2] == "1",
                         "win": p[3], "sess": p[4], "active": p[5] == "1",
-                        "title": p[6]})
+                        "cmd": p[6], "path": p[7], "title": p[8]})
     return out
 
 
@@ -250,7 +254,7 @@ def transcript(acct, sid):
     return hits[0] if hits else None
 
 
-def claude_cmd(row, resume):
+def claude_cmd(row, resume, session=True):
     cfg = store.config()
     d = account_dir(row["account"])
     cmd = ["env"]
@@ -262,7 +266,8 @@ def claude_cmd(row, resume):
         cmd.append(f"CLAUDE_CONFIG_DIR={d}")
     cmd += [f"SCL_ID={row['id']}", f"SCL_HOME={store.HOME}",
             *shlex.split(cfg["claude_cmd"]), "--settings", str(store.HOOKS)]
-    cmd += ["--resume", row["sid"]] if resume else ["--session-id", row["sid"]]
+    if session:
+        cmd += ["--resume", row["sid"]] if resume else ["--session-id", row["sid"]]
     return shlex.join(cmd)
 
 
@@ -292,7 +297,7 @@ def spawn(row):
 
 
 def new_chat(project, account, cwd, kind="claude", host="", title=""):
-    auto = {"claude": "new chat", "shell": f"shell {os.path.basename(cwd) or '/'}",
+    auto = {"claude": "new chat", "shell": f"term {os.path.basename(cwd) or '/'}",
             "ssh": f"ssh {host}"}[kind]
     row = store.add(project=project or store.project_of(cwd), account=account if kind == "claude" else "-",
                     kind=kind, title=title or auto, tsrc="user" if title else "auto",

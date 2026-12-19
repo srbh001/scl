@@ -76,6 +76,41 @@ def cmd_hook(a):
         return 0
 
 
+def cmd_claude(a):
+    """Inside a terminal tab: run Claude here as a tracked chat."""
+    import subprocess
+    import uuid
+    id_ = os.environ.get("SCL_ID")
+    row = store.get(id_) if id_ else None
+    if not row or not sys.stdin.isatty():
+        sys.exit("scl claude: run this at the prompt of an scl terminal tab")
+    accs = store.accounts()
+    acct = a.account or store.default_account()
+    if acct not in accs:
+        sys.exit(f"scl: unknown account {acct}")
+    cwd = os.getcwd()
+    row = store.update(id_, kind="claude", account=acct, cwd=cwd,
+                       project=store.project_of(cwd), title="new chat",
+                       tsrc="auto", sid=str(uuid.uuid4()))
+    store.set_status(id_, "idle", "scl")
+    own = not any(x in a.args for x in ("-r", "--resume", "-c", "--continue"))
+    cmd = shlex.split(mux.claude_cmd(row, False, session=own)) + a.args
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        rc = subprocess.call(cmd)
+    finally:
+        # back to a terminal tab; keep the conversation as a closed chat
+        row = store.get(id_) or row
+        if mux.transcript(acct, row["sid"]) and row["title"] != "new chat":
+            store.add(project=row["project"], account=acct, kind="claude",
+                      title=row["title"], tsrc=row["tsrc"], cwd=cwd,
+                      sid=row["sid"], state="closed")
+        store.update(id_, kind="shell", account="-", tsrc="auto", sid="",
+                     title=f"term {os.path.basename(cwd) or '/'}")
+        store.set_status(id_, "idle", "scl")
+    return rc
+
+
 def _filtered(a):
     rows = store.load()
     if a.project:
@@ -124,7 +159,7 @@ def cmd_resume(a):
 def cmd_new(a):
     mux.ensure_server()
     accs = store.accounts()
-    acct = a.account or next(iter(accs))
+    acct = a.account or store.default_account()
     if acct not in accs:
         sys.exit(f"scl: unknown account {acct}")
     kind = "ssh" if a.ssh else "shell" if a.shell else "claude"
@@ -160,6 +195,17 @@ def cmd_import(a):
     have = {r["sid"] for r in store.load()}
     cutoff = time.time() - a.days * 86400
     seen_files, n = set(), 0
+    owner = {}  # session id -> account, from each login's own history file
+    for acct, d in store.accounts().items():
+        try:
+            with open(d / "history.jsonl", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        owner[json.loads(line).get("sessionId")] = acct
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
     for acct, d in store.accounts().items():
         for f in glob.glob(str(d / "projects" / "*" / "*.jsonl")):
             real = os.path.realpath(f)
@@ -192,7 +238,8 @@ def cmd_import(a):
                 continue
             if not title:
                 continue
-            store.add(project=a.project or store.project_of(cwd or "~"), account=acct, kind="claude",
+            store.add(project=a.project or store.project_of(cwd or "~"),
+                      account=owner.get(sid, acct), kind="claude",
                       title=title, tsrc="auto", cwd=cwd, sid=sid, state="closed",
                       created=str(int(mt)), updated=str(int(mt)))
             n += 1
@@ -235,6 +282,10 @@ def main(argv=None):
     s.add_argument("--shell", action="store_true")
     s.add_argument("--ssh", metavar="HOST")
     s.set_defaults(fn=cmd_new)
+    s = sub.add_parser("claude", help="in a terminal tab: start a tracked Claude chat")
+    s.add_argument("-a", "--account")
+    s.add_argument("args", nargs=argparse.REMAINDER, help="passed on to claude")
+    s.set_defaults(fn=cmd_claude)
     s = sub.add_parser("accounts", help="list accounts, or add: accounts NAME DIR")
     s.add_argument("name", nargs="?")
     s.add_argument("config_dir", nargs="?")

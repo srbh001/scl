@@ -26,10 +26,13 @@ HELP = """\
   1-9       open nth chat
   n         new chat in this project
   N         new chat in a directory
-  s / S     new shell / ssh host
+  t         new terminal tab here
+  c         start Claude in that terminal
+  S         ssh host
   r         rename        d  close/delete
   a         move chat to another account
-  A         account for new chats
+  A         account for new chats (c1 = claude1)
+  click     open a chat    wheel  move
   p         cycle project  P  type one
   m         move chat to a project
   /         filter        esc  clear
@@ -40,6 +43,7 @@ HELP = """\
   w   side panel <-> chat
   j/k next / previous chat
   n   new chat       a  switch account
+  t   new terminal   c  Claude in this terminal
   z   hide/show panel
   q   quit           [  scroll
   backspace  send a real {lead}
@@ -74,7 +78,8 @@ class Sidebar:
         self.cwd = os.getcwd()
         self.project = project or None  # None = all projects
         accs = list(store.accounts())
-        self.account = account if account in accs else accs[0]
+        self.account = account if account in accs else store.default_account()
+        self.hit = {}  # screen line -> chat id, for the mouse
         self.rows, self.view, self.plist = [], [], []
         self.status = {}  # id -> display status
         self.miss = {}
@@ -162,6 +167,14 @@ class Sidebar:
                 store.set_status(id_, cur, "seen")
             self.seen_at[id_] = st["ts"]
             self.status[id_] = "limit" if RE_LIMIT.search(text) else cur
+            if r["kind"] == "shell" and p["path"]:  # follow the terminal's cd
+                name = f"term {os.path.basename(p['path']) or '/'}"
+                if p["path"] != r["cwd"] or (r["tsrc"] == "auto" and name != r["title"]):
+                    store.update(id_, cwd=p["path"], **(
+                        {"title": name} if r["tsrc"] == "auto" else {}))
+                    r["cwd"] = p["path"]
+                    r["title"] = name if r["tsrc"] == "auto" else r["title"]
+                continue
             # Claude chats take Claude's own title once; shells follow theirs.
             if r["tsrc"] in ("auto", "prompt"):
                 t = clean_title(p["title"])[:80]
@@ -252,6 +265,32 @@ class Sidebar:
     def confirm(self, prompt, on_yes):
         self.mode, self.prompt, self.on_done = "confirm", prompt, on_yes
 
+    def start_claude(self):
+        """Type `scl claude` into the selected terminal tab."""
+        r = self.row()
+        p = mux.pane_of(r["id"], self.plist) if r else None
+        if not p or r["kind"] != "shell":
+            return self.say("t opens a terminal, then c starts Claude in it")
+        if p["cmd"] not in ("bash", "zsh", "fish", "sh", "dash"):
+            return self.say(f"terminal is busy running {p['cmd']}")
+        mux.tmux("send-keys", "-t", p["pane"],
+                 f"{mux.SCL_BIN} claude -a {self.account}", "Enter")
+        mux.show(r["id"], self.win, self.pane, True)
+        self.poll()
+
+    def mouse(self):
+        try:
+            _, x, y, _, b = curses.getmouse()
+        except curses.error:
+            return
+        if b & curses.BUTTON4_PRESSED:
+            self.move(-1)
+        elif b & getattr(curses, "BUTTON5_PRESSED", 0x200000):
+            self.move(1)
+        elif b & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED) and y in self.hit:
+            self.sel = self.hit[y]
+            self.open(True)
+
     def do_switch(self, name):
         r = self.row()
         err = mux.switch_account(r["id"], name)
@@ -274,7 +313,10 @@ class Sidebar:
         self.say(f"showing {self.project or 'all projects'}")
 
     def key(self, k):
-        if self.mode == "help":
+        if k == curses.KEY_MOUSE:
+            if self.mode == "list":
+                self.mouse()
+        elif self.mode == "help":
             self.mode = "list"
         elif self.mode == "input":
             self.key_input(k)
@@ -350,8 +392,10 @@ class Sidebar:
             self.create()
         elif k == "N":
             self.ask("dir: ", lambda v: v and self.create(cwd=v), self.cwd + "/")
-        elif k == "s":
+        elif k in ("t", "s"):
             self.create("shell")
+        elif k == "c":
+            self.start_claude()
         elif k == "S":
             self.ask("ssh ", lambda v: v and self.create("ssh", host=v))
         elif k == "r" and r:
@@ -368,6 +412,7 @@ class Sidebar:
                           accs.index(r["account"]) if r["account"] in accs else 0)
         elif k == "A":
             self.account = accs[(accs.index(self.account) + 1) % len(accs)]
+            store.set_state("account", self.account)
             self.say(f"new chats use {self.account}")
         elif k == "p":
             opts = [None] + self.projects()
@@ -416,7 +461,7 @@ class Sidebar:
 
     def tag(self, r):
         if r["kind"] != "claude":
-            return "sh" if r["kind"] == "shell" else "ssh"
+            return "term" if r["kind"] == "shell" else "ssh"
         m = re.search(r"(\d+)$", r["account"])
         return "c" + m.group(1) if m else r["account"][:3]
 
@@ -446,6 +491,7 @@ class Sidebar:
             scr.refresh()
             return
         top, room = 3, max(1, h - 6)
+        self.hit = {}
         lines, i, last = [], 0, None  # project headings between the chats
         for r in self.view:
             if not self.project and r["project"] != last:
@@ -460,6 +506,7 @@ class Sidebar:
                 self.put(top + y, 1, r[:w - 2], C(6) | curses.A_BOLD)
                 continue
             sel = r["id"] == self.sel
+            self.hit[top + y] = r["id"]
             base = curses.A_REVERSE if sel else 0
             closed = r["state"] != "open"
             self.put(top + y, 0, " " * w, base)
@@ -502,7 +549,7 @@ class Sidebar:
             else:
                 bits = [self.filter and f"/{self.filter}", self.history and "history"]
                 self.put(h - 2, 1, " · ".join(b for b in bits if b)
-                         or "n new · ⏎ open · / find", dim)
+                         or "n new · t terminal · / find", dim)
             self.put(h - 1, 1, f"? help · {self.cfg['leader']} w switch", dim)
         scr.refresh()
 
@@ -529,6 +576,8 @@ def run(project, account, open_id):
 
     def go(scr):
         curses.curs_set(0)
+        curses.mouseinterval(0)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS)
         curses.use_default_colors()
         grey = 244 if curses.COLORS >= 256 else curses.COLOR_WHITE
         for i, c in enumerate((curses.COLOR_GREEN, curses.COLOR_YELLOW,

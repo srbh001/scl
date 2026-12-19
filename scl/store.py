@@ -84,6 +84,34 @@ def project_of(cwd):
     return "home" if p == Path.home() else (p.name or "root")
 
 
+def state(key, default=""):
+    """Small remembered choices, e.g. the account new chats use."""
+    try:
+        for line in (HOME / "state").read_text().splitlines():
+            k, _, v = line.partition("=")
+            if k == key:
+                return v
+    except OSError:
+        pass
+    return default
+
+
+def set_state(key, value):
+    lines = []
+    try:
+        lines = [l for l in (HOME / "state").read_text().splitlines()
+                 if not l.startswith(key + "=")]
+    except OSError:
+        pass
+    (HOME / "state").write_text("\n".join(lines + [f"{key}={clean(value)}"]) + "\n")
+
+
+def default_account():
+    accs = list(accounts())
+    a = state("account")
+    return a if a in accs else accs[0]
+
+
 def clean(v):
     return str(v).replace("\t", " ").replace("\n", " ").replace("\r", " ").strip()
 
