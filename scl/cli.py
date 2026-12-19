@@ -498,5 +498,14 @@ def main(argv=None):
     s.add_argument("--account", default="")
     s.add_argument("--open", default="")
     s.set_defaults(fn=cmd_sidebar)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["claude"]:
+        # everything after `scl claude` (except -a ACCOUNT) belongs to claude
+        rest, account = argv[1:], None
+        if rest[:1] in (["-a"], ["--account"]) and len(rest) > 1:
+            account, rest = rest[1], rest[2:]
+        if rest[:1] == ["--"]:
+            rest = rest[1:]
+        return cmd_claude(argparse.Namespace(account=account, args=rest)) or 0
     a = p.parse_args(argv)
     return a.fn(a) or 0
