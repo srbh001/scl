@@ -24,14 +24,14 @@ HELP = """\
   enter     open chat and go to it
   space     open, stay here
   1-9       open nth chat
-  n         new Claude chat here
+  n         new chat in this project
   N         new chat in a directory
   s / S     new shell / ssh host
   r         rename        d  close/delete
   a         move chat to another account
   A         account for new chats
-  u         cycle user    U  type a user
-  m         give chat to a user
+  p         cycle project  P  type one
+  m         move chat to a project
   /         filter        esc  clear
   H         closed chats (resume)
   q         quit (chats keep running)
@@ -65,14 +65,14 @@ def clean_title(t):
 
 
 class Sidebar:
-    def __init__(self, scr, user, account, open_id):
+    def __init__(self, scr, project, account, open_id):
         self.scr = scr
         self.cfg = store.config()
         self.pane = os.environ.get("TMUX_PANE", "")
         self.win = mux.tmux("display-message", "-p", "-t", self.pane, "#{window_id}")
         self.ui = mux.tmux("display-message", "-p", "-t", self.pane, "#{session_name}")
         self.cwd = os.getcwd()
-        self.user = user or None  # None = all chats
+        self.project = project or None  # None = all projects
         accs = list(store.accounts())
         self.account = account if account in accs else accs[0]
         self.rows, self.view, self.plist = [], [], []
@@ -101,9 +101,6 @@ class Sidebar:
     # -- data ---------------------------------------------------------------
     def say(self, msg, secs=4):
         self.msg, self.msg_until = msg, time.time() + secs
-
-    def new_user(self):
-        return self.user or self.cfg["default_user"]
 
     def poll(self):
         self.last_poll = time.time()
@@ -181,12 +178,12 @@ class Sidebar:
         for r in self.rows:
             if r["state"] != "open" and not self.history:
                 continue
-            if self.user and r["user"] != self.user:
+            if self.project and r["project"] != self.project:
                 continue
-            if f and f not in f"{r['title']} {r['cwd']} {r['user']} {r['host']}".lower():
+            if f and f not in f"{r['title']} {r['cwd']} {r['project']} {r['host']}".lower():
                 continue
             view.append(r)
-        view.sort(key=lambda r: (r["state"] != "open",
+        view.sort(key=lambda r: (r["project"].lower(), r["state"] != "open",
                                  int(r["created"] or 0) if r["state"] == "open"
                                  else -int(r["updated"] or 0)))
         self.view = view
@@ -200,8 +197,9 @@ class Sidebar:
                 return r
         return None
 
-    def users(self):
-        return sorted({r["user"] for r in self.rows if r["user"]})
+    def projects(self):
+        return sorted({r["project"] for r in self.rows if r["project"]
+                       and (self.history or r["state"] == "open")}, key=str.lower)
 
     # -- actions ------------------------------------------------------------
     def move(self, d):
@@ -222,10 +220,21 @@ class Sidebar:
         self.poll()
 
     def create(self, kind="claude", cwd=None, host=""):
-        cwd = os.path.abspath(os.path.expanduser(cwd or self.cwd))
+        # no directory given: stay in the project of the selected chat
+        sel, project = self.row(), None
+        if cwd:
+            cwd = os.path.abspath(os.path.expanduser(cwd))
+        elif sel and os.path.isdir(sel["cwd"]):
+            cwd, project = sel["cwd"], sel["project"]
+        else:
+            cwd = self.cwd
+            if self.project and store.project_of(cwd) != self.project:
+                return self.say("N to pick this project's directory")
         if not os.path.isdir(cwd):
             return self.say(f"no such directory: {cwd}")
-        r = mux.new_chat(self.new_user(), self.account, cwd, kind, host)
+        r = mux.new_chat(project, self.account, cwd, kind, host)
+        if self.project:
+            self.project = r["project"]
         self.filter = ""
         self.rows = store.load()
         self.sel = r["id"]
@@ -259,10 +268,10 @@ class Sidebar:
             store.remove(r["id"])
         self.poll()
 
-    def set_user(self, name):
-        self.user = name.strip() or None
+    def set_project(self, name):
+        self.project = name.strip() or None
         self.rebuild()
-        self.say(f"showing {self.user or 'all chats'}")
+        self.say(f"showing {self.project or 'all projects'}")
 
     def key(self, k):
         if self.mode == "help":
@@ -360,15 +369,15 @@ class Sidebar:
         elif k == "A":
             self.account = accs[(accs.index(self.account) + 1) % len(accs)]
             self.say(f"new chats use {self.account}")
-        elif k == "u":
-            opts = [None] + self.users()
-            self.set_user(opts[(opts.index(self.user) + 1) % len(opts)
-                               if self.user in opts else 0] or "")
-        elif k == "U":
-            self.ask("user: ", self.set_user)
+        elif k == "p":
+            opts = [None] + self.projects()
+            self.set_project(opts[(opts.index(self.project) + 1) % len(opts)
+                                  if self.project in opts else 0] or "")
+        elif k == "P":
+            self.ask("project: ", self.set_project)
         elif k == "m" and r:
-            self.ask("give to user: ", lambda v: v and (store.update(
-                r["id"], user=v), self.poll()))
+            self.ask("move to project: ", lambda v: v and (store.update(
+                r["id"], project=v), self.poll()))
         elif k == "/":
             def live(v):
                 self.filter = v
@@ -417,7 +426,7 @@ class Sidebar:
         h, w = scr.getmaxyx()
         dim = C(5)
         self.put(0, 1, "scl", C(6) | curses.A_BOLD)
-        self.put(0, 5, (self.user or "all chats")[:w - 14], curses.A_BOLD)
+        self.put(0, 5, (self.project or "all projects")[:w - 14], curses.A_BOLD)
         self.put(0, max(6, w - len(self.account) - 1), self.account, dim)
         n = {}
         for r in self.view:
@@ -437,11 +446,19 @@ class Sidebar:
             scr.refresh()
             return
         top, room = 3, max(1, h - 6)
-        ids = [r["id"] for r in self.view]
-        i = ids.index(self.sel) if self.sel in ids else 0
-        start = max(0, min(i - room // 2, len(ids) - room))
-        many = not self.user and len(self.users()) > 1
-        for y, r in enumerate(self.view[start:start + room]):
+        lines, i, last = [], 0, None  # project headings between the chats
+        for r in self.view:
+            if not self.project and r["project"] != last:
+                last = r["project"]
+                lines.append(last)
+            if r["id"] == self.sel:
+                i = len(lines)
+            lines.append(r)
+        start = max(0, min(i - room // 2, len(lines) - room))
+        for y, r in enumerate(lines[start:start + room]):
+            if isinstance(r, str):
+                self.put(top + y, 1, r[:w - 2], C(6) | curses.A_BOLD)
+                continue
             sel = r["id"] == self.sel
             base = curses.A_REVERSE if sel else 0
             closed = r["state"] != "open"
@@ -452,7 +469,7 @@ class Sidebar:
             self.put(top + y, 1, b, battr | base)
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
             right = f"{self.tag(r)} {age(when):>3}"
-            title = (f"{r['user']}: " if many else "") + r["title"]
+            title = r["title"]
             room_t = w - 4 - len(right)
             if len(title) > room_t:
                 title = title[:max(0, room_t - 1)] + "…"
@@ -506,7 +523,7 @@ class Sidebar:
             self.draw()
 
 
-def run(user, account, open_id):
+def run(project, account, open_id):
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
 
@@ -518,7 +535,7 @@ def run(user, account, open_id):
                                curses.COLOR_CYAN, curses.COLOR_RED, grey,
                                curses.COLOR_BLUE), 1):
             curses.init_pair(i, c, -1)
-        Sidebar(scr, user, account, open_id).loop()
+        Sidebar(scr, project, account, open_id).loop()
 
     try:
         curses.wrapper(go)

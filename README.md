@@ -12,12 +12,13 @@ Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
 
 ## Use
 
-    scl                    # all chats
-    scl --user saurabh     # only saurabh's chats; new ones are tagged saurabh
+    scl                    # every project, chats grouped by project
+    scl -p terraview       # only that project's chats
+    scl -p .               # only the project of the current directory
     scl -a claude2         # new chats start on the claude2 login
-    scl ls [-u USER] [-a]  # list chats (-a includes closed ones)
-    scl resume [ID]        # list closed chats, or reopen one
-    scl import -u USER     # add past Claude conversations as closed chats
+    scl ls [-p PROJECT] [-a]   # list chats (-a includes closed ones)
+    scl resume [-p PROJECT] [ID]   # list closed chats, or reopen one
+    scl import             # add past Claude conversations as closed chats
     scl accounts           # show logins; `scl accounts NAME DIR` adds one
     scl kill-server        # stop every chat
 
@@ -25,12 +26,16 @@ Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
 
 In the panel: `j`/`k` move, `enter` open, `n` new chat, `N` new chat in a
 directory, `s` shell, `S` ssh, `r` rename, `d` close, `a` move the chat to
-another account, `A` account for new chats, `u`/`U` user filter, `m` give the
-chat to a user, `/` filter, `H` closed chats, `?` help, `q` quit.
+another account, `A` account for new chats, `p`/`P` project filter, `m` move
+the chat to a project, `/` filter, `H` closed chats, `?` help, `q` quit.
 
 From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
 `j`/`k` next/previous chat, `n` new chat, `a` switch account, `z` hide the
 panel, `[` scroll, `q` quit, `backspace` send a real `C-w`.
+
+A chat's project is the git repository its directory is in (else the folder
+name). `n` starts a chat in the project of the selected chat; `N` asks for a
+directory, which is how a new project appears.
 
 Change the leader, panel width or the claude command in `~/.scl/config`.
 
@@ -54,7 +59,7 @@ Change the leader, panel width or the claude command in `~/.scl/config`.
   ssh chats work: an agent running on a remote machine still draws "esc to
   interrupt" or a permission prompt in the local pane, and sets the pane title,
   so nothing has to be installed on the remote.
-- `~/.scl/sessions.tsv` has one row per chat: id, user, account, kind, title,
+- `~/.scl/sessions.tsv` has one row per chat: id, project, account, kind, title,
   directory, Claude session id, timestamps, open/closed. Closed chats stay
   there so they can be resumed.
 
@@ -77,5 +82,5 @@ On terms of service, as read in December 2026:
   part is tolerated, not guaranteed.
 - Several people using one Pro/Max login is prohibited: the Consumer Terms say
   you may not share account credentials or "make your Account available to
-  anyone else". `--user` is for organising chats. Each person should use their
-  own subscription, or a Team/Enterprise seat.
+  anyone else". scl therefore organises chats by project, not by person. Each
+  person should use their own subscription, or a Team/Enterprise seat.

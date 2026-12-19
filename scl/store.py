@@ -18,10 +18,9 @@ DEFAULT_DIR = Path("~/.claude").expanduser()
 
 # One row per chat. `tsrc` says where the title came from: auto (placeholder),
 # prompt (first message), agent (Claude named it), user (renamed by hand).
-FIELDS = ["id", "user", "account", "kind", "title", "tsrc", "cwd", "host",
+FIELDS = ["id", "project", "account", "kind", "title", "tsrc", "cwd", "host",
           "sid", "created", "updated", "state"]
-DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34",
-            "default_user": "shared"}
+DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34"}
 
 
 def init():
@@ -74,6 +73,15 @@ def add_account(name, directory):
     acc[name] = Path(directory).expanduser()
     ACCOUNTS.write_text("# name\tconfig_dir   (one Claude login per line)\n"
                         + "".join(f"{n}\t{d}\n" for n, d in acc.items()))
+
+
+def project_of(cwd):
+    """Project name for a directory: the git repo it is in, else the folder."""
+    p = Path(cwd).expanduser().resolve()
+    for d in (p, *p.parents):
+        if (d / ".git").exists():
+            return d.name
+    return "home" if p == Path.home() else (p.name or "root")
 
 
 def clean(v):

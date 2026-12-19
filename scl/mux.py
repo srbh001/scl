@@ -291,10 +291,10 @@ def spawn(row):
     return pane
 
 
-def new_chat(user, account, cwd, kind="claude", host="", title=""):
+def new_chat(project, account, cwd, kind="claude", host="", title=""):
     auto = {"claude": "new chat", "shell": f"shell {os.path.basename(cwd) or '/'}",
             "ssh": f"ssh {host}"}[kind]
-    row = store.add(user=user, account=account if kind == "claude" else "-",
+    row = store.add(project=project or store.project_of(cwd), account=account if kind == "claude" else "-",
                     kind=kind, title=title or auto, tsrc="user" if title else "auto",
                     cwd=cwd, host=host, state="open")
     spawn(row)

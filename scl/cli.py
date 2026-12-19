@@ -19,10 +19,11 @@ def cmd_ui(a):
         sys.exit(f"scl: no such directory: {cwd}")
     mux.ensure_server()
     mux.reap_uis()
+    project = store.project_of(cwd) if a.project == "." else a.project or ""
     if a.account and a.account not in store.accounts():
         sys.exit(f"scl: unknown account {a.account} (see: scl accounts)")
     args = " ".join(shlex.quote(x) for x in (
-        "--user", a.user or "", "--account", a.account or "", "--open", a.open or ""))
+        "--project", project, "--account", a.account or "", "--open", a.open or ""))
     try:
         cols, rows = os.get_terminal_size()
     except OSError:
@@ -63,7 +64,7 @@ def cmd_blank(a):
 
 def cmd_sidebar(a):
     from . import sidebar
-    return sidebar.run(a.user, a.account, a.open)
+    return sidebar.run(a.project, a.account, a.open)
 
 
 def cmd_hook(a):
@@ -77,8 +78,9 @@ def cmd_hook(a):
 
 def _filtered(a):
     rows = store.load()
-    if a.user:
-        rows = [r for r in rows if r["user"] == a.user]
+    if a.project:
+        want = store.project_of(os.getcwd()) if a.project == "." else a.project
+        rows = [r for r in rows if r["project"] == want]
     if not a.all:
         rows = [r for r in rows if r["state"] == "open"]
     return rows
@@ -87,14 +89,14 @@ def _filtered(a):
 def cmd_ls(a):
     rows = _filtered(a)
     if not rows:
-        print("no chats" + (f" for {a.user}" if a.user else "")
+        print("no chats" + (f" in {a.project}" if a.project else "")
               + ("" if a.all else " open (-a shows closed ones too)"))
         return 0
-    print(f"{'ID':7}{'USER':11}{'ACCT':9}{'STATE':9}{'UPDATED':17}TITLE")
+    print(f"{'ID':7}{'PROJECT':15}{'ACCT':9}{'STATE':9}{'UPDATED':17}TITLE")
     for r in sorted(rows, key=lambda r: -int(r["updated"] or 0)):
         st = store.get_status(r["id"])["status"] if r["state"] == "open" else "closed"
         when = time.strftime("%b %d %H:%M", time.localtime(int(r["updated"] or 0)))
-        print(f"{r['id']:7}{r['user'][:10]:11}{r['account'][:8]:9}{st:9}{when:17}"
+        print(f"{r['id']:7}{r['project'][:14]:15}{r['account'][:8]:9}{st:9}{when:17}"
               f"{r['title'][:60]}")
     return 0
 
@@ -108,14 +110,14 @@ def cmd_resume(a):
             return 0
         for r in sorted(rows, key=lambda r: -int(r["updated"] or 0)):
             when = time.strftime("%b %d %H:%M", time.localtime(int(r["updated"] or 0)))
-            print(f"{r['id']:7}{r['user'][:10]:11}{when:15}{r['title'][:60]}")
+            print(f"{r['id']:7}{r['project'][:14]:15}{when:15}{r['title'][:60]}")
         print("\nscl resume <id>")
         return 0
     row = store.get(a.id)
     if not row:
         sys.exit(f"scl: no chat {a.id}")
     a.open, a.dir, a.account, a.no_attach = a.id, None, None, False
-    a.user = a.user or row["user"]
+    a.project = a.project or row["project"]
     return cmd_ui(a)
 
 
@@ -126,7 +128,7 @@ def cmd_new(a):
     if acct not in accs:
         sys.exit(f"scl: unknown account {acct}")
     kind = "ssh" if a.ssh else "shell" if a.shell else "claude"
-    r = mux.new_chat(a.user or store.config()["default_user"], acct,
+    r = mux.new_chat(a.project, acct,
                      os.path.abspath(a.dir or os.getcwd()), kind, a.ssh or "",
                      a.title or "")
     print(r["id"])
@@ -190,7 +192,7 @@ def cmd_import(a):
                 continue
             if not title:
                 continue
-            store.add(user=a.user or "imported", account=acct, kind="claude",
+            store.add(project=a.project or store.project_of(cwd or "~"), account=acct, kind="claude",
                       title=title, tsrc="auto", cwd=cwd, sid=sid, state="closed",
                       created=str(int(mt)), updated=str(int(mt)))
             n += 1
@@ -210,7 +212,7 @@ def cmd_kill(a):
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="scl", description="Side panel for many agent chats.")
-    p.add_argument("-u", "--user", help="show and create chats for this user")
+    p.add_argument("-p", "--project", help="show one project (. = this directory's)")
     p.add_argument("-a", "--account", help="Claude account for new chats")
     p.add_argument("--open", help=argparse.SUPPRESS)
     p.add_argument("--no-attach", action="store_true", help=argparse.SUPPRESS)
@@ -218,15 +220,15 @@ def main(argv=None):
     sub = p.add_subparsers(metavar="command")
 
     s = sub.add_parser("ls", help="list chats")
-    s.add_argument("-u", "--user")
+    s.add_argument("-p", "--project")
     s.add_argument("-a", "--all", action="store_true", help="include closed chats")
     s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("resume", help="list closed chats, or reopen one by id")
     s.add_argument("id", nargs="?")
-    s.add_argument("-u", "--user")
+    s.add_argument("-p", "--project")
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("new", help="start a chat in the background")
-    s.add_argument("-u", "--user")
+    s.add_argument("-p", "--project")
     s.add_argument("-a", "--account")
     s.add_argument("-d", "--dir")
     s.add_argument("-t", "--title")
@@ -238,7 +240,7 @@ def main(argv=None):
     s.add_argument("config_dir", nargs="?")
     s.set_defaults(fn=cmd_accounts)
     s = sub.add_parser("import", help="add past Claude conversations as closed chats")
-    s.add_argument("-u", "--user")
+    s.add_argument("-p", "--project")
     s.add_argument("--days", type=int, default=14)
     s.set_defaults(fn=cmd_import)
     s = sub.add_parser("kill-server", help="stop every chat and the scl server")
@@ -248,7 +250,7 @@ def main(argv=None):
     s = sub.add_parser("_blank")
     s.set_defaults(fn=cmd_blank)
     s = sub.add_parser("_sidebar")
-    s.add_argument("--user", default="")
+    s.add_argument("--project", default="")
     s.add_argument("--account", default="")
     s.add_argument("--open", default="")
     s.set_defaults(fn=cmd_sidebar)
