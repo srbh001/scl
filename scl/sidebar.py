@@ -461,12 +461,6 @@ class Sidebar:
                 "waiting": ("●", C(2) | curses.A_BOLD),
                 "limit": ("!", C(4) | curses.A_BOLD)}.get(s, ("○", C(5)))
 
-    def tag(self, r):
-        if r["kind"] != "claude":
-            return "term" if r["kind"] == "shell" else "ssh"
-        m = re.search(r"(\d+)$", r["account"])
-        return "c" + m.group(1) if m else r["account"][:3]
-
     def draw(self):
         scr, C = self.scr, curses.color_pair
         scr.erase()
@@ -501,32 +495,44 @@ class Sidebar:
                 lines.append(last)
             if r["id"] == self.sel:
                 i = len(lines)
-            lines.append(r)
+            lines += [(r, 0), (r, 1)]  # title line, detail line
         start = max(0, min(i - room // 2, len(lines) - room))
-        for y, r in enumerate(lines[start:start + room]):
-            if isinstance(r, str):
-                self.put(top + y, 1, r[:w - 2], C(6) | curses.A_BOLD)
+        words = {"working": "working", "done": "finished", "waiting": "asking you",
+                 "limit": "limit reached"}
+        for y, item in enumerate(lines[start:start + room]):
+            if isinstance(item, str):
+                self.put(top + y, 1, item[:w - 2], C(6) | curses.A_BOLD)
                 continue
+            r, part = item
             sel = r["id"] == self.sel
             self.hit[top + y] = r["id"]
             base = curses.A_REVERSE if sel else 0
             closed = r["state"] != "open"
+            st = "closed" if closed else self.status.get(r["id"], "idle")
             self.put(top + y, 0, " " * w, base)
             if r["id"] == self.current:
                 self.put(top + y, 0, "▌", C(6) | base)
-            b, battr = self.bullet(r)
-            self.put(top + y, 1, b, battr | base)
+            if part == 0:
+                b, battr = self.bullet(r)
+                self.put(top + y, 1, b, battr | base)
+                title = r["title"]
+                if len(title) > w - 4:
+                    title = title[:max(0, w - 5)] + "…"
+                attr = base | (dim if closed and not sel else 0)
+                if st in ("done", "waiting"):
+                    attr |= curses.A_BOLD
+                self.put(top + y, 3, title, attr)
+                continue
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
-            right = f"{self.tag(r)} {age(when):>3}"
-            title = r["title"]
-            room_t = w - 4 - len(right)
-            if len(title) > room_t:
-                title = title[:max(0, room_t - 1)] + "…"
-            attr = base | (dim if closed and not sel else 0)
-            if self.status.get(r["id"]) in ("done", "waiting") and not closed:
-                attr |= curses.A_BOLD
-            self.put(top + y, 3, title, attr)
-            self.put(top + y, w - len(right) - 1, right, base if sel else dim)
+            who = r["account"] if r["kind"] == "claude" else (
+                "terminal" if r["kind"] == "shell" else "ssh")
+            folder = os.path.basename(r["cwd"].rstrip("/"))
+            bits = [who, age(when), words.get(st, "closed" if closed else ""),
+                    folder if folder and folder != r["project"] else ""]
+            detail = " · ".join(x for x in bits if x)
+            if len(detail) > w - 4:
+                detail = detail[:max(0, w - 5)] + "…"
+            self.put(top + y, 3, detail, base if sel else dim)
         if not self.view:
             self.put(top + 1, 2, "no chats here yet", dim)
             self.put(top + 2, 2, "press n to start one", dim)
