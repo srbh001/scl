@@ -1,0 +1,304 @@
+"""Centred popups: text input, menu, yes/no, help text and the folder picker.
+
+Each runs as `scl _popup` inside a tmux popup and writes its answer to a file:
+"ok\\n<value>" or "cancel".
+"""
+import curses
+import json
+import locale
+import os
+
+from . import remote, store, theme
+
+ENTER = ("\n", "\r", curses.KEY_ENTER)
+BACK = (curses.KEY_BACKSPACE, "\x7f", "\b")
+
+
+def lsdir(path):
+    """(absolute path, [(name, is_git_repo)]) for the folders inside `path`."""
+    p = os.path.abspath(os.path.expanduser(path or "~"))
+    out = []
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    if e.is_dir():
+                        out.append((e.name, os.path.exists(os.path.join(e.path, ".git"))))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return p, sorted(out, key=lambda x: x[0].lower())
+
+
+def listing(host, path):
+    if not host:
+        return lsdir(path)
+    rc, out, _ = remote.run(host, ["lsdir", path])
+    lines = [store.clean(x) for x in out.splitlines()[:2000]]
+    if rc or not lines or not lines[0].startswith("/"):
+        return None, []
+    dirs = []
+    for line in lines[1:]:
+        flag, _, name = line.partition(" ")
+        if name and "/" not in name:
+            dirs.append((name, flag == "g"))
+    return lines[0], dirs
+
+
+class Box:
+    """A float with a rounded border, a title in the top edge and key hints
+    in the bottom edge. `border=False` when tmux already draws a frame."""
+
+    def __init__(self, scr, title, hint, border):
+        self.scr, self.title, self.hint, self.border = scr, title, hint, border
+
+    def put(self, y, x, s, attr):
+        h, w = self.scr.getmaxyx()
+        if 0 <= y < h and 0 <= x < w and s:
+            try:
+                self.scr.addstr(y, x, s[:w - x], attr)
+            except curses.error:
+                pass  # writing the bottom-right cell always "fails"
+
+    def frame(self):
+        """Draw the surround; returns (top, left, height, width) of the inside."""
+        scr = self.scr
+        h, w = scr.getmaxyx()
+        scr.bkgd(" ", theme.c("fg", "float"))
+        scr.erase()
+        edge, title = theme.c("blue", "float"), theme.c("magenta", "float") | curses.A_BOLD
+        t = f" {self.title} "[:max(0, w - 6)]
+        hint = f" {self.hint} "[:max(0, w - 6)]
+        if self.border:
+            self.put(0, 0, "╭" + "─" * (w - 2) + "╮", edge)
+            for y in range(1, h - 1):
+                self.put(y, 0, "│", edge)
+                self.put(y, w - 1, "│", edge)
+            self.put(h - 1, 0, "╰" + "─" * (w - 2), edge)
+            try:
+                scr.insstr(h - 1, w - 1, "╯", edge)
+            except curses.error:
+                pass
+            self.put(0, max(2, (w - len(t)) // 2), t, title)
+            self.put(h - 1, max(2, w - len(hint) - 3), hint, theme.c("faint", "float"))
+            return 1, 2, h - 2, w - 4
+        self.put(0, max(0, (w - len(t)) // 2), t, title)
+        self.put(h - 1, max(0, w - len(hint) - 1), hint, theme.c("faint", "float"))
+        return 1, 1, h - 2, w - 2
+
+    def key(self):
+        while True:
+            try:
+                return self.scr.get_wch()
+            except curses.error:
+                continue
+            except KeyboardInterrupt:
+                return "\x1b"
+
+
+class Input(Box):
+    def run(self, initial):
+        buf = initial
+        while True:
+            y, x, h, w = self.frame()
+            row = y + (h - 1) // 2
+            self.put(row, x, "❯", theme.c("cyan", "float") | curses.A_BOLD)
+            self.put(row, x + 2, (buf + "▏")[-(w - 3):], theme.c("fg", "float"))
+            self.scr.refresh()
+            k = self.key()
+            if k == "\x1b":
+                return None
+            if k in ENTER:
+                return buf
+            if k in BACK:
+                buf = buf[:-1]
+            elif k == "\x15":
+                buf = ""
+            elif k == "\x17":  # ctrl-w: drop the last word
+                buf = buf.rstrip().rpartition(" ")[0]
+                buf += " " if buf else ""
+            elif isinstance(k, str) and k.isprintable():
+                buf += k
+
+
+class Menu(Box):
+    def run(self, items, i):
+        i = max(0, min(i, len(items) - 1))
+        while True:
+            y, x, h, w = self.frame()
+            start = max(0, min(i - h // 2, len(items) - h))
+            for n, item in enumerate(items[start:start + h]):
+                j = start + n
+                bg = "fsel" if j == i else "float"
+                self.put(y + n, x - 1, " " * (w + 2), theme.c("fg", bg))
+                self.put(y + n, x, f"{j + 1}" if j < 9 else " ", theme.c("blue", bg))
+                self.put(y + n, x + 2, item[:w - 3],
+                         theme.c("fg", bg) | (curses.A_BOLD if j == i else 0))
+            self.scr.refresh()
+            k = self.key()
+            if k in ("\x1b", "q"):
+                return None
+            if k in ENTER or k == "l":
+                return items[i]
+            if k in ("j", curses.KEY_DOWN, "\x0e"):
+                i = (i + 1) % len(items)
+            elif k in ("k", curses.KEY_UP, "\x10"):
+                i = (i - 1) % len(items)
+            elif isinstance(k, str) and k.isdigit() and 1 <= int(k) <= len(items):
+                return items[int(k) - 1]
+
+
+class Confirm(Box):
+    def run(self, message):
+        while True:
+            y, x, h, w = self.frame()
+            row = y + (h - 1) // 2
+            self.put(row, x, message[:w], theme.c("yellow", "float") | curses.A_BOLD)
+            self.scr.refresh()
+            k = self.key()
+            if k in ("y", "Y"):
+                return "yes"
+            if k in ("n", "N", "q", "\x1b") or k in ENTER:
+                return None
+
+
+class Text(Box):
+    def run(self, text):
+        lines, top = text.splitlines(), 0
+        while True:
+            y, x, h, w = self.frame()
+            for n, line in enumerate(lines[top:top + h]):
+                head = not line.startswith("  ")
+                key, _, rest = line.strip().partition("  ")
+                if head:
+                    self.put(y + n, x, line.strip()[:w],
+                             theme.c("magenta", "float") | curses.A_BOLD)
+                else:
+                    self.put(y + n, x + 1, key[:w - 1], theme.c("blue", "float"))
+                    self.put(y + n, x + 14, rest.strip()[:max(0, w - 14)],
+                             theme.c("fg", "float"))
+            self.scr.refresh()
+            k = self.key()
+            if k in ("j", curses.KEY_DOWN) and top + h < len(lines):
+                top += 1
+            elif k in ("k", curses.KEY_UP) and top:
+                top -= 1
+            elif k not in ("j", "k", curses.KEY_DOWN, curses.KEY_UP, curses.KEY_RESIZE):
+                return None
+
+
+class Folder(Box):
+    def run(self, host, start):
+        self.host = host
+        self.path, self.dirs, self.filter, self.sel, self.err = "/", [], "", 0, ""
+        self.go(start)
+        while True:
+            self.draw()
+            k = self.key()
+            items = self.items()
+            if k == "\x1b":
+                return None
+            if k in ENTER:
+                if self.sel == 0:
+                    return self.path
+                self.go(os.path.join(self.path, items[self.sel - 1][0]))
+            elif k in ("\t", curses.KEY_RIGHT, "/"):
+                if items and (self.filter or self.sel):
+                    self.go(os.path.join(self.path, items[max(0, self.sel - 1)][0]))
+            elif k in (curses.KEY_DOWN, "\x0e"):
+                self.sel += 1
+            elif k in (curses.KEY_UP, "\x10"):
+                self.sel -= 1
+            elif k in BACK:
+                if self.filter:
+                    self.filter = self.filter[:-1]
+                    self.sel = 1 if self.filter and self.items() else 0
+                else:
+                    self.go(os.path.dirname(self.path.rstrip("/")) or "/")
+            elif k == curses.KEY_LEFT:
+                self.go(os.path.dirname(self.path.rstrip("/")) or "/")
+            elif k == "\x15":
+                self.filter, self.sel = "", 0
+            elif k == "~" and not self.filter:
+                self.go("~")
+            elif isinstance(k, str) and k.isprintable():
+                self.filter += k
+                self.sel = 1 if self.items() else 0
+
+    def go(self, path):
+        p, dirs = listing(self.host, path)
+        if p is None:
+            self.err = "cannot read that folder"
+            return
+        self.path, self.dirs, self.filter, self.sel, self.err = p, dirs, "", 0, ""
+
+    def items(self):
+        f = self.filter.lower()
+        ds = [d for d in self.dirs
+              if f in d[0].lower() and (f.startswith(".") or not d[0].startswith("."))]
+        ds.sort(key=lambda d: not d[0].lower().startswith(f))
+        return ds
+
+    def draw(self):
+        y, x, h, w = self.frame()
+        base = self.path.rstrip("/") + "/"
+        shown = (base + self.filter)[-(w - 4):]
+        cut = max(0, len(shown) - len(self.filter))
+        self.put(y, x, "❯", theme.c("cyan", "float") | curses.A_BOLD)
+        self.put(y, x + 2, shown[:cut], theme.c("soft", "float"))
+        self.put(y, x + 2 + cut, shown[cut:] + "▏", theme.c("fg", "float") | curses.A_BOLD)
+        self.put(y + 1, x - 1, "─" * (w + 2), theme.c("faint", "float"))
+        rows = [("use this folder", None)] + [(n + "/", g) for n, g in self.items()]
+        self.sel = max(0, min(self.sel, len(rows) - 1))
+        room = h - 2
+        start = max(0, min(self.sel - room // 2, len(rows) - room))
+        for n, (name, git) in enumerate(rows[start:start + room]):
+            i = start + n
+            bg = "fsel" if i == self.sel else "float"
+            self.put(y + 2 + n, x - 1, " " * (w + 2), theme.c("fg", bg))
+            if i == 0:
+                self.put(y + 2 + n, x, "✓ " + name,
+                         theme.c("green", bg) | curses.A_BOLD)
+            else:
+                self.put(y + 2 + n, x + 2, name[:w - 8], theme.c("blue" if git else "fg", bg))
+                if git:
+                    self.put(y + 2 + n, x + w - 4, "git", theme.c("soft", bg))
+        if self.err:
+            self.put(y + h - 1, x, self.err[:w], theme.c("red", "float"))
+        self.scr.refresh()
+
+
+HINTS = {"input": "enter ok · esc cancel", "menu": "↑↓ · enter pick · esc cancel",
+         "confirm": "y yes · n no", "text": "any key closes",
+         "folder": "type to filter · enter open/choose · ⌫ up · esc cancel"}
+
+
+def run(a):
+    locale.setlocale(locale.LC_ALL, "")
+    os.environ.setdefault("ESCDELAY", "25")
+    result = None
+
+    def go(scr):
+        nonlocal result
+        curses.curs_set(0)
+        theme.setup()
+        args = (scr, a.title, a.hint or HINTS[a.kind], a.border == "1")
+        if a.kind == "input":
+            result = Input(*args).run(a.initial)
+        elif a.kind == "menu":
+            result = Menu(*args).run(json.loads(a.items), int(a.initial or 0))
+        elif a.kind == "confirm":
+            result = Confirm(*args).run(a.initial)
+        elif a.kind == "text":
+            result = Text(*args).run(a.initial)
+        else:
+            where = f"{a.title} on {a.host}" if a.host else a.title
+            result = Folder(scr, where, args[2], args[3]).run(a.host, a.initial)
+
+    try:
+        curses.wrapper(go)
+    finally:
+        with open(a.out, "w") as f:  # always answer, so the panel stops waiting
+            f.write("cancel" if result is None else "ok\n" + result)
+    return 0

@@ -313,17 +313,17 @@ def cmd_dump(a):
 
 def cmd_lsdir(a):
     """Folders inside a path, for the folder picker on another machine."""
-    from . import pick
-    p, dirs = pick.lsdir(a.path)
+    from . import popup
+    p, dirs = popup.lsdir(a.path)
     print(p)
     for name, git in dirs:
         print(f"{'g' if git else '-'} {store.clean(name)}")
     return 0
 
 
-def cmd_pick(a):
-    from . import pick
-    return pick.run(a.host, a.start, a.title, a.out)
+def cmd_popup(a):
+    from . import popup
+    return popup.run(a)
 
 
 def cmd_update(a):
@@ -477,10 +477,10 @@ def main(argv=None):
     s = sub.add_parser("lsdir")
     s.add_argument("path")
     s.set_defaults(fn=cmd_lsdir)
-    s = sub.add_parser("_pick")
-    for x in ("host", "start", "title", "out"):
+    s = sub.add_parser("_popup")
+    for x in ("kind", "title", "hint", "initial", "items", "host", "border", "out"):
         s.add_argument("--" + x, default="")
-    s.set_defaults(fn=cmd_pick)
+    s.set_defaults(fn=cmd_popup)
     s = sub.add_parser("dump")
     s.set_defaults(fn=cmd_dump)
     for name, fn, extra in (("attach", cmd_attach, ()), ("close", cmd_close, ()),

@@ -60,6 +60,12 @@ conversation is kept as a closed chat.
 The tag on each row (`c1`, `c2`, ...) is the account the chat runs on. New
 chats use the account shown top right; `A` changes it and it is remembered.
 
+Everything the panel asks (flags, a new name, which account, "close this
+chat?", the key list) appears as a float in the middle of the window. Only the
+`/` filter is typed in the panel itself, because it narrows the list as you
+type. With tmux 3.3 or newer the floats have rounded borders; on 3.2 they use
+tmux's plain frame.
+
 Change the leader, panel width or the claude command in `~/.scl/config`.
 
 ### Bullets

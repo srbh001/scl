@@ -1,5 +1,6 @@
 """The left panel: list of chats, status bullets, keys."""
 import curses
+import json
 import locale
 import os
 import re
@@ -8,44 +9,44 @@ import time
 
 import threading
 
-from . import mux, remote, store, track
+from . import mux, remote, store, theme, track
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 HELP = """\
- side panel
-  j/k ↑/↓   move          g/G  top/bottom
-  enter     open chat and go to it
-  space     open, stay here
-  1-9       open nth chat
-  n         new chat in this project
-            (asks for claude flags; enter = none/last used)
-  N         new chat in a directory
-  t         new terminal tab here
-  c         start Claude in that terminal
-  S         ssh host
-  r         rename        d  close/delete
- chats on a remote (scl remote add):
-  d hides it here, x stops it there
-  N host:/dir   new chat on that host
-  a         move chat to another account
-  A         account for new chats (c1 = claude1)
-  click     open a chat    wheel  move
-  p         cycle project  P  type one
-  m         move chat to a project
-  /         filter        esc  clear
-  H         closed chats (resume)
-  R         new Claude chat on a remote
-  q         quit (chats keep running)
-
- from anywhere: {lead} then
-  w   side panel <-> chat
-  j/k next / previous chat
-  n   new chat       a  switch account
-  t   new terminal   c  Claude in this terminal
-  r   new Claude chat on a remote
-  z   hide/show panel
-  q   quit           [  scroll
-  backspace  send a real {lead}
+Chats
+  j k / ↑ ↓   move (wheel too)
+  enter       open the chat and go to it
+  space       open it, stay in the panel
+  1-9         open the nth chat
+  click       open a chat
+New
+  n           Claude chat in this project
+  N           Claude chat in a folder you pick
+  R           Claude chat on a remote machine
+  t           terminal tab here
+  c           start Claude in that terminal
+  S           plain ssh tab
+This chat
+  r           rename
+  a           move to another account
+  m           move to another project
+  d           close (remote: hide here)
+  x           close (remote: stop it there)
+View
+  /           filter, esc clears
+  p  P        cycle projects / type one
+  H           closed chats, enter resumes
+  A           account for new chats
+  q           quit, chats keep running
+From anywhere: {lead} then
+  w           panel <-> chat
+  j k         next / previous chat
+  n t r       new chat / terminal / remote
+  c           Claude in this terminal
+  a           switch account
+  z           hide or show the panel
+  [           scroll back
+  backspace   send a real {lead}
 """
 
 
@@ -87,6 +88,8 @@ class Sidebar:
         self.menu, self.menu_i, self.on_pick = [], 0, None
         self.rerr, self.raccts, self.rts, self.rlimit = {}, {}, {}, set()
         self.pushed, self.last_key = set(), 0
+        m = re.search(r"(\d+\.\d+)", mux.tmux("-V"))
+        self.tmux_version = float(m.group(1)) if m else 0.0
         threading.Thread(target=self.sync_loop, daemon=True).start()
         self.tick = 0
         self.last_poll = 0
@@ -285,35 +288,44 @@ class Sidebar:
         # draw at once; the full refresh follows on the next idle tick
         self.current, self.focused, self.last_poll = r["id"], focus, 0
 
-    def choose_folder(self, title, start, host=""):
-        """Centred popup folder picker. Returns a path, "" if cancelled, or
-        None if a popup cannot be shown here."""
-        out = store.HOME / f".pick-{os.getpid()}"
+    def popup(self, kind, title, rows, width=64, **kw):
+        """Show a centred float and wait for it. Returns (ok, value), or None
+        when a popup cannot be shown (then callers fall back to the panel)."""
+        out = store.HOME / f".popup-{os.getpid()}"
         try:
             out.unlink()
         except OSError:
             pass
-        client = mux.tmux("list-clients", "-t", self.ui, "-F", "#{client_name}")
-        if not client:
+        who = mux.tmux("list-clients", "-t", self.ui, "-F",
+                       "#{client_name}\t#{client_width}\t#{client_height}")
+        if not who:
             return None
+        client, cw, ch = who.splitlines()[0].split("\t")
+        fancy = self.tmux_version >= 3.3   # can turn off tmux's own square frame
+        w = max(20, min(width, int(cw) - 4))
+        h = max(3, min(rows + (2 if fancy else 4), int(ch) - 2))
         cmd = shlex.join(["env", f"SCL_HOME={store.HOME}", f"SCL_SSH={remote.SSH}",
-                          mux.SCL_BIN, "_pick", "--host", host, "--start", start,
-                          "--title", title, "--out", str(out)])
-        mux.tmux("display-popup", "-E", "-c", client.splitlines()[0], "-w", "70%",
-                 "-h", "70%", cmd)
-        end = time.time() + 600
+                          mux.SCL_BIN, "_popup", f"--kind={kind}", f"--title={title}",
+                          f"--border={'1' if fancy else '0'}", f"--out={out}",
+                          *[f"--{k}={v}" for k, v in kw.items()]])
+        mux.tmux("display-popup", "-E", "-c", client, "-w", str(w), "-h", str(h),
+                 *(["-B"] if fancy else []), cmd)
+        end = time.time() + 900
         while not out.exists() and time.time() < end:
-            if time.time() - self.last_poll > 3 and not mux.tmux(
-                    "list-clients", "-t", self.ui, "-F", "#{client_name}"):
-                return ""
-            time.sleep(0.05)
+            time.sleep(0.03)
         try:
-            path = out.read_text().strip()
+            text = out.read_text()
             out.unlink()
         except OSError:
             return None
         self.scr.clearok(True)
-        return path
+        self.last_poll = 0
+        return (True, text[3:]) if text.startswith("ok\n") else (False, "")
+
+    def choose_folder(self, title, start, host=""):
+        """Folder picker. A path, "" if cancelled, None if no popup here."""
+        res = self.popup("folder", title, 18, 76, initial=start, host=host)
+        return None if res is None else res[1]
 
     def want_flags(self, kind, flags, again):
         """Ask for extra claude flags before starting a chat. True = asked."""
@@ -328,7 +340,8 @@ class Sidebar:
             store.set_state("flags", v)
             again(v)
 
-        self.ask("flags: ", done, store.state("flags"))
+        self.ask("flags: ", done, store.state("flags"),
+                 title="Claude flags (enter for none)")
         return True
 
     def create(self, kind="claude", cwd=None, host="", flags=None):
@@ -399,18 +412,41 @@ class Sidebar:
         if len(names) == 1:
             folder(names[0])
         else:
-            self.pick("remote machine", names, folder)
+            self.pick("Remote machine", names, folder)
 
-    def ask(self, prompt, on_done, initial="", live=False):
+    def ask(self, prompt, on_done, initial="", live=False, title=""):
+        if not live:  # a centred float; the panel's own line is the fallback
+            res = self.popup("input", title or prompt.strip(": "), 1, initial=initial)
+            if res is not None:
+                if res[0]:
+                    on_done(res[1].strip())
+                return
         self.mode, self.prompt, self.buf = "input", prompt, initial
         self.on_done, self.live = on_done, live
 
     def pick(self, title, items, on_pick, start=0):
+        res = self.popup("menu", title, len(items), 44, items=json.dumps(items),
+                         initial=start)
+        if res is not None:
+            if res[0] and res[1] in items:
+                on_pick(res[1])
+            return
         self.mode, self.prompt, self.menu = "menu", title, items
         self.menu_i, self.on_pick = start, on_pick
 
-    def confirm(self, prompt, on_yes):
+    def confirm(self, prompt, on_yes, title="Are you sure?"):
+        res = self.popup("confirm", title, 1, 50, initial=prompt)
+        if res is not None:
+            if res[0]:
+                on_yes()
+            return
         self.mode, self.prompt, self.on_done = "confirm", prompt, on_yes
+
+    def show_help(self):
+        text = HELP.format(lead=self.cfg["leader"])
+        if self.popup("text", "scl keys", len(text.splitlines()), 52,
+                      initial=text) is None:
+            self.mode = "help"
 
     def start_claude(self):
         """Type `scl claude` into the selected terminal tab."""
@@ -567,31 +603,33 @@ class Sidebar:
         elif k == "c":
             self.start_claude()
         elif k == "S":
-            self.ask("ssh ", lambda v: v and self.create("ssh", host=v))
+            self.ask("ssh ", lambda v: v and self.create("ssh", host=v),
+                     title="ssh to (user@host)")
         elif k == "r" and r:
             self.ask("name: ", lambda v: v and (store.update(
-                r["id"], title=v, tsrc="user"), self.poll()), r["title"])
+                r["id"], title=v, tsrc="user"), self.poll()), r["title"],
+                title="Rename chat")
         elif k in ("d", "x") and r and r["kind"] == "remote":
             if k == "d":
                 self.do_delete()
             else:
-                self.confirm(f"stop it on {r['host'][:12]}? y/n",
-                             lambda: self.do_delete(True))
+                self.confirm(f"Stop '{r['title'][:24]}' on {r['host']}?",
+                             lambda: self.do_delete(True), "Stop remote chat")
         elif k in ("d", "x") and r:
-            what = "close" if r["state"] == "open" else "delete record of"
-            self.confirm(f"{what} '{r['title'][:14]}'? y/n", self.do_delete)
+            what = "Close" if r["state"] == "open" else "Forget"
+            self.confirm(f"{what} '{r['title'][:30]}'?", self.do_delete, f"{what} chat")
         elif k == "a" and r and r["kind"] == "remote":
             ra = self.raccts.get(r["host"]) or []
             if r["account"] == "terminal" or not ra:
                 self.say("no account to switch for this one")
             else:
-                self.pick(f"account on {r['host']}", ra, self.do_switch,
+                self.pick(f"Account on {r['host']}", ra, self.do_switch,
                           ra.index(r["account"]) if r["account"] in ra else 0)
         elif k == "a" and r:
             if r["kind"] != "claude":
                 self.say("only Claude chats have an account")
             else:
-                self.pick("move chat to account", accs, self.do_switch,
+                self.pick("Move chat to account", accs, self.do_switch,
                           accs.index(r["account"]) if r["account"] in accs else 0)
         elif k == "A":
             self.account = accs[(accs.index(self.account) + 1) % len(accs)]
@@ -602,10 +640,10 @@ class Sidebar:
             self.set_project(opts[(opts.index(self.project) + 1) % len(opts)
                                   if self.project in opts else 0] or "")
         elif k == "P":
-            self.ask("project: ", self.set_project)
+            self.ask("project: ", self.set_project, title="Show project (empty = all)")
         elif k == "m" and r:
             self.ask("move to project: ", lambda v: v and (store.update(
-                r["id"], project=v), self.poll()))
+                r["id"], project=v), self.poll()), title="Move chat to project")
         elif k == "/":
             def live(v):
                 self.filter = v
@@ -620,53 +658,61 @@ class Sidebar:
         elif k == "R":
             self.connect()
         elif k == "?":
-            self.mode = "help"
+            self.show_help()
         elif k == "q":
             mux.destroy_ui(self.ui)
             raise SystemExit(0)
 
     # -- drawing ------------------------------------------------------------
     def put(self, y, x, s, attr=0):
+        """Write text; returns the column after it."""
         h, w = self.scr.getmaxyx()
-        if 0 <= y < h and x < w:
+        if 0 <= y < h and 0 <= x < w and s:
             try:
                 self.scr.addstr(y, x, s[:max(0, w - x)], attr)
             except curses.error:
                 pass
+        return x + len(s)
 
-    def bullet(self, r):
-        C = curses.color_pair
+    def bullet(self, r, bg=""):
+        T = theme.c
         if r["state"] != "open":
-            return "·", C(5)
+            return "·", T("faint", bg)
         s = self.status.get(r["id"], "idle")
-        return {"working": (SPIN[self.tick % len(SPIN)], C(3)),
-                "done": ("●", C(1) | curses.A_BOLD),
-                "waiting": ("●", C(2) | curses.A_BOLD),
-                "limit": ("!", C(4) | curses.A_BOLD)}.get(s, ("○", C(5)))
+        return {"working": (SPIN[self.tick % len(SPIN)], T("cyan", bg)),
+                "done": ("●", T("green", bg) | curses.A_BOLD),
+                "waiting": ("●", T("yellow", bg) | curses.A_BOLD),
+                "limit": ("!", T("red", bg) | curses.A_BOLD)}.get(s, ("○", T("faint", bg)))
+
+    def hints(self, y, pairs):
+        x = 1
+        for key, label in pairs:
+            x = self.put(y, x, key, theme.c("blue") | curses.A_BOLD)
+            x = self.put(y, x + 1, label, theme.c("soft")) + 2
 
     def draw(self):
-        scr, C = self.scr, curses.color_pair
+        scr, T, B = self.scr, theme.c, curses.A_BOLD
         scr.erase()
         h, w = scr.getmaxyx()
-        dim = C(5)
-        self.put(0, 1, "scl", C(6) | curses.A_BOLD)
-        self.put(0, 5, (self.project or "all projects")[:w - 14], curses.A_BOLD)
-        self.put(0, max(6, w - len(self.account) - 1), self.account, dim)
+        self.put(0, 1, "scl", T("blue") | B)
+        self.put(0, 5, (self.project or "all projects")[:w - 14], T("fg") | B)
+        self.put(0, max(6, w - len(self.account) - 1), self.account, T("soft"))
         n = {}
         for r in self.view:
             if r["state"] == "open":
                 s = self.status.get(r["id"], "idle")
                 n[s] = n.get(s, 0) + 1
-        x = 1
-        for txt, attr in ((f"{sum(n.values())} open", dim),
-                          (f"  ● {n.get('done', 0)} done", C(1)),
-                          (f"  ● {n.get('waiting', 0)} asking", C(2))):
-            self.put(1, x, txt, attr)
-            x += len(txt)
-        self.put(2, 0, "─" * w, dim)
+        x = self.put(1, 1, f"{sum(n.values())} open", T("soft"))
+        for word, colour in (("done", "green"), ("waiting", "yellow")):
+            k = n.get(word, 0)
+            x = self.put(1, x + 2, f"● {k}", T(colour) | (B if k else 0))
+        if n.get("limit"):
+            self.put(1, x + 2, f"! {n['limit']}", T("red") | B)
+        self.put(2, 0, "─" * w, T("faint"))
         if self.mode == "help":
             for i, line in enumerate(HELP.format(lead=self.cfg["leader"]).splitlines()):
-                self.put(3 + i, 0, line, dim if line.startswith("  ") else curses.A_BOLD)
+                self.put(3 + i, 0, line, T("soft") if line.startswith("  ")
+                         else T("magenta") | B)
             scr.refresh()
             return
         top, room = 3, max(1, h - 6)
@@ -680,73 +726,78 @@ class Sidebar:
                 i = len(lines)
             lines += [(r, 0), (r, 1)]  # title line, detail line
         start = max(0, min(i - room // 2, len(lines) - room))
-        words = {"working": "working", "done": "finished", "waiting": "asking you",
-                 "limit": "limit reached"}
+        words = {"working": ("working", "cyan"), "done": ("finished", "green"),
+                 "waiting": ("asking you", "yellow"), "limit": ("limit reached", "red")}
         for y, item in enumerate(lines[start:start + room]):
             if isinstance(item, str):
-                self.put(top + y, 1, item[:w - 2], C(6) | curses.A_BOLD)
-                host = item.partition(":")[0]
-                if ":" in item and host in self.rerr:
-                    self.put(top + y, min(w - 9, len(item) + 2), "offline", C(4))
+                x = self.put(top + y, 1, "▾ " + item[:w - 4], T("magenta") | B)
+                if ":" in item and item.partition(":")[0] in self.rerr:
+                    self.put(top + y, min(w - 8, x + 1), "offline", T("red"))
                 continue
             r, part = item
-            sel = r["id"] == self.sel
+            bg = "sel" if r["id"] == self.sel else ""
             self.hit[top + y] = r["id"]
-            base = curses.A_REVERSE if sel else 0
             closed = r["state"] != "open"
             st = "closed" if closed else self.status.get(r["id"], "idle")
-            self.put(top + y, 0, " " * w, base)
+            self.put(top + y, 0, " " * w, T("fg", bg))
             if r["id"] == self.current:
-                self.put(top + y, 0, "▌", C(6) | base)
+                self.put(top + y, 0, "▌", T("blue", bg))
             if part == 0:
-                b, battr = self.bullet(r)
-                self.put(top + y, 1, b, battr | base)
+                b, battr = self.bullet(r, bg)
+                self.put(top + y, 2, b, battr)
                 title = r["title"]
-                if len(title) > w - 4:
-                    title = title[:max(0, w - 5)] + "…"
-                attr = base | (dim if closed and not sel else 0)
-                if st in ("done", "waiting"):
-                    attr |= curses.A_BOLD
-                self.put(top + y, 3, title, attr)
+                if len(title) > w - 5:
+                    title = title[:max(0, w - 6)] + "…"
+                self.put(top + y, 4, title, T("soft" if closed else "fg", bg)
+                         | (B if st in ("done", "waiting") or bg else 0))
                 continue
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
             who = r["account"] if r["kind"] in ("claude", "remote") else (
                 "terminal" if r["kind"] == "shell" else "ssh")
             folder = os.path.basename(r["cwd"].rstrip("/"))
-            bits = [who, age(when), words.get(st, "closed" if closed else ""),
-                    folder if folder and folder != r["project"].rpartition(":")[2]
-                    else "", r.get("flags", "")]
-            detail = " · ".join(x for x in bits if x)
-            if len(detail) > w - 4:
-                detail = detail[:max(0, w - 5)] + "…"
-            self.put(top + y, 3, detail, base if sel else dim)
+            word, colour = words.get(st, ("closed" if closed else "", "soft"))
+            bits = [(who, "soft"), (age(when), "soft"), (word, colour),
+                    (folder if folder != r["project"].rpartition(":")[2] else "", "soft"),
+                    (r.get("flags", ""), "magenta")]
+            x = 4
+            for text, colour in bits:
+                if text and x < w - 2:
+                    if x > 4:
+                        x = self.put(top + y, x, " · ", T("faint", bg))
+                    left = w - 1 - x
+                    text = text if len(text) <= left else text[:max(0, left - 1)] + "…"
+                    x = self.put(top + y, x, text, T(colour, bg))
         if not self.view:
-            self.put(top + 1, 2, "no chats here yet", dim)
-            self.put(top + 2, 2, "press n to start one", dim)
-        self.put(h - 3, 0, "─" * w, dim)
+            self.put(top + 1, 2, "no chats here yet", T("soft"))
+            self.hints(top + 3, [("n", "new chat"), ("R", "on a remote")])
+        self.put(h - 3, 0, "─" * w, T("faint"))
         if self.mode == "menu":
-            self.put(max(top, h - 4 - len(self.menu)), 0, " " * w)
-            self.put(max(top, h - 4 - len(self.menu)), 1, self.prompt, curses.A_BOLD)
+            y0 = max(top, h - 4 - len(self.menu))
+            self.put(y0, 0, " " * w)
+            self.put(y0, 1, self.prompt, T("magenta") | B)
             for j, item in enumerate(self.menu):
-                self.put(h - 3 - len(self.menu) + j, 0, " " * w)
-                self.put(h - 3 - len(self.menu) + j, 1, f" {j + 1} {item} ",
-                         curses.A_REVERSE if j == self.menu_i else 0)
-            self.put(h - 2, 1, "enter pick · esc cancel", dim)
+                bg = "sel" if j == self.menu_i else ""
+                self.put(y0 + 1 + j, 0, " " * w, T("fg", bg))
+                self.put(y0 + 1 + j, 2, f"{j + 1} {item}", T("fg", bg))
+            self.hints(h - 2, [("enter", "pick"), ("esc", "cancel")])
         elif self.mode == "input":
-            line = self.prompt + self.buf
-            self.put(h - 2, 1, line[-(w - 3):] + "▏", curses.A_BOLD)
-            self.put(h - 1, 1, "enter starts · esc cancel" if self.prompt == "flags: "
-                     else "enter ok · esc cancel", dim)
+            x = self.put(h - 2, 1, self.prompt, T("cyan") | B)
+            self.put(h - 2, x, (self.buf + "▏")[-(w - x - 1):], T("fg") | B)
+            self.hints(h - 1, [("enter", "ok"), ("esc", "cancel")])
         elif self.mode == "confirm":
-            self.put(h - 2, 1, self.prompt, C(2) | curses.A_BOLD)
+            self.put(h - 2, 1, self.prompt, T("yellow") | B)
         else:
             if time.time() < self.msg_until:
-                self.put(h - 2, 1, self.msg, C(2))
+                self.put(h - 2, 1, self.msg, T("yellow"))
+            elif self.filter or self.history:
+                x = 1
+                if self.filter:
+                    x = self.put(h - 2, x, "/" + self.filter, T("cyan") | B) + 2
+                if self.history:
+                    self.put(h - 2, x, "closed chats shown", T("magenta"))
             else:
-                bits = [self.filter and f"/{self.filter}", self.history and "history"]
-                self.put(h - 2, 1, " · ".join(b for b in bits if b)
-                         or "n new · N folder · R remote", dim)
-            self.put(h - 1, 1, f"? help · {self.cfg['leader']} w switch", dim)
+                self.hints(h - 2, [("n", "new"), ("N", "folder"), ("R", "remote")])
+            self.hints(h - 1, [("?", "help"), (f"{self.cfg['leader']} w", "switch")])
         scr.refresh()
 
     def loop(self):
@@ -777,12 +828,7 @@ def run(project, account, open_id):
         curses.curs_set(0)
         curses.mouseinterval(0)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
-        curses.use_default_colors()
-        grey = 244 if curses.COLORS >= 256 else curses.COLOR_WHITE
-        for i, c in enumerate((curses.COLOR_GREEN, curses.COLOR_YELLOW,
-                               curses.COLOR_CYAN, curses.COLOR_RED, grey,
-                               curses.COLOR_BLUE), 1):
-            curses.init_pair(i, c, -1)
+        theme.setup()
         Sidebar(scr, project, account, open_id).loop()
 
     try:

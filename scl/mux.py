@@ -71,8 +71,8 @@ set -g history-limit 20000
 set -g default-terminal "tmux-256color"
 set -ga terminal-overrides ",*:Tc"
 set -s extended-keys on
-set -g pane-border-style "fg=colour238"
-set -g pane-active-border-style "fg=colour39"
+set -g pane-border-style "fg=colour237"
+set -g pane-active-border-style "fg=colour111"
 set -g set-titles on
 set -g set-titles-string "scl - #{{pane_title}}"
 set-hook -g client-resized "resize-pane -t '{{left}}' -x {width}"
