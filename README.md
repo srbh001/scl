@@ -44,6 +44,14 @@ A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
 directory, which is how a new project appears.
 
+Starting a Claude chat (`n`, `N`, `R`) asks for extra `claude` flags first, for
+example `--dangerously-skip-permissions` or `--model opus`. The box is
+prefilled with what you typed last time; `enter` starts the chat, `ctrl-u`
+clears the box. The flags are kept with the chat, so they still apply when it
+is resumed or moved to another account. Set `ask_flags=off` in `~/.scl/config`
+to skip the question. Flags that should apply to every chat can go in
+`claude_cmd` there instead.
+
 A terminal tab is a normal shell. `cd` wherever you like, then leader `c` (or
 type `scl claude`) starts Claude there with full tracking; the tab moves to
 that folder's project. When Claude exits you are back at the shell and the

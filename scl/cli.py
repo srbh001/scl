@@ -169,7 +169,7 @@ def cmd_new(a):
     kind = "ssh" if a.ssh else "shell" if a.shell else "claude"
     r = mux.new_chat(a.project, acct,
                      os.path.abspath(os.path.expanduser(a.dir or os.getcwd())), kind, a.ssh or "",
-                     a.title or "")
+                     a.title or "", a.flags or "")
     print(r["id"])
     return 0
 
@@ -447,6 +447,7 @@ def main(argv=None):
     s.add_argument("-a", "--account")
     s.add_argument("-d", "--dir")
     s.add_argument("-t", "--title")
+    s.add_argument("--flags", help="extra claude flags, as --flags='...'")
     s.add_argument("--shell", action="store_true")
     s.add_argument("--ssh", metavar="HOST")
     s.set_defaults(fn=cmd_new)

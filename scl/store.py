@@ -18,9 +18,9 @@ DEFAULT_DIR = Path("~/.claude").expanduser()
 # One row per chat. `tsrc` says where the title came from: auto (placeholder),
 # prompt (first message), agent (Claude named it), user (renamed by hand).
 FIELDS = ["id", "project", "account", "kind", "title", "tsrc", "cwd", "host",
-          "sid", "created", "updated", "state"]
+          "sid", "created", "updated", "state", "flags"]
 DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "sidebar_width": "34",
-            "auto_update": "on"}
+            "auto_update": "on", "ask_flags": "on"}
 
 
 def private():

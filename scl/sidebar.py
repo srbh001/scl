@@ -18,6 +18,7 @@ HELP = """\
   space     open, stay here
   1-9       open nth chat
   n         new chat in this project
+            (asks for claude flags; enter = none/last used)
   N         new chat in a directory
   t         new terminal tab here
   c         start Claude in that terminal
@@ -314,14 +315,32 @@ class Sidebar:
         self.scr.clearok(True)
         return path
 
-    def create(self, kind="claude", cwd=None, host=""):
+    def want_flags(self, kind, flags, again):
+        """Ask for extra claude flags before starting a chat. True = asked."""
+        if kind != "claude" or flags is not None or self.cfg.get("ask_flags") == "off":
+            return False
+
+        def done(v):
+            try:
+                shlex.split(v)
+            except ValueError:
+                return self.say("flags: unbalanced quote")
+            store.set_state("flags", v)
+            again(v)
+
+        self.ask("flags: ", done, store.state("flags"))
+        return True
+
+    def create(self, kind="claude", cwd=None, host="", flags=None):
+        if self.want_flags(kind, flags, lambda v: self.create(kind, cwd, host, v)):
+            return
         # no directory given: stay in the project of the selected chat
         sel, project = self.row(), None
         host, _, rdir = (cwd or "").partition(":")
         if cwd and host in remote.remotes():
-            return self.create_remote(host, rdir or "~", kind)
+            return self.create_remote(host, rdir or "~", kind, flags)
         if not cwd and sel and sel["kind"] == "remote":
-            return self.create_remote(sel["host"], sel["cwd"], kind)
+            return self.create_remote(sel["host"], sel["cwd"], kind, flags)
         if cwd:
             cwd = os.path.abspath(os.path.expanduser(cwd))
         elif sel and os.path.isdir(sel["cwd"]):
@@ -332,7 +351,7 @@ class Sidebar:
                 return self.say("N to pick this project's directory")
         if not os.path.isdir(cwd):
             return self.say(f"no such directory: {cwd}")
-        r = mux.new_chat(project, self.account, cwd, kind, host)
+        r = mux.new_chat(project, self.account, cwd, kind, host, flags=flags or "")
         if self.project:
             self.project = r["project"]
         self.filter = ""
@@ -341,8 +360,13 @@ class Sidebar:
         mux.show(r["id"], self.win, self.pane, True)
         self.poll()
 
-    def create_remote(self, host, cwd, kind):
+    def create_remote(self, host, cwd, kind, flags=None):
+        if self.want_flags(kind, flags,
+                           lambda v: self.create_remote(host, cwd, kind, v)):
+            return
         args = ["new", "-d", cwd] + (["--shell"] if kind == "shell" else [])
+        if flags:
+            args.append(f"--flags={flags}")
         rc, out, err = remote.run(host, args, 30)
         if rc:
             return self.say(f"{host}: {err or 'failed'}", 8)
@@ -691,7 +715,7 @@ class Sidebar:
             folder = os.path.basename(r["cwd"].rstrip("/"))
             bits = [who, age(when), words.get(st, "closed" if closed else ""),
                     folder if folder and folder != r["project"].rpartition(":")[2]
-                    else ""]
+                    else "", r.get("flags", "")]
             detail = " · ".join(x for x in bits if x)
             if len(detail) > w - 4:
                 detail = detail[:max(0, w - 5)] + "…"
@@ -711,7 +735,8 @@ class Sidebar:
         elif self.mode == "input":
             line = self.prompt + self.buf
             self.put(h - 2, 1, line[-(w - 3):] + "▏", curses.A_BOLD)
-            self.put(h - 1, 1, "enter ok · esc cancel", dim)
+            self.put(h - 1, 1, "enter starts · esc cancel" if self.prompt == "flags: "
+                     else "enter ok · esc cancel", dim)
         elif self.mode == "confirm":
             self.put(h - 2, 1, self.prompt, C(2) | curses.A_BOLD)
         else:

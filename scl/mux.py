@@ -89,7 +89,7 @@ bind-key j send-keys -t "{{left}}" C-n
 bind-key k send-keys -t "{{left}}" C-p
 bind-key Down send-keys -t "{{left}}" C-n
 bind-key Up send-keys -t "{{left}}" C-p
-bind-key n send-keys -t "{{left}}" n
+bind-key n select-pane -t "{{left}}" \\; send-keys -t "{{left}}" n
 bind-key t send-keys -t "{{left}}" t
 bind-key r select-pane -t "{{left}}" \\; send-keys -t "{{left}}" R
 # in a terminal tab: start a tracked Claude chat right here
@@ -287,6 +287,14 @@ def transcript(acct, sid):
     return hits[0] if hits else None
 
 
+def split_flags(text):
+    """Extra claude flags typed for one chat; [] if they do not parse."""
+    try:
+        return shlex.split(text or "")
+    except ValueError:
+        return []
+
+
 def claude_cmd(row, resume, session=True):
     cfg = store.config()
     d = account_dir(row["account"])
@@ -298,7 +306,8 @@ def claude_cmd(row, resume, session=True):
     else:
         cmd.append(f"CLAUDE_CONFIG_DIR={d}")
     cmd += [f"SCL_ID={row['id']}", f"SCL_HOME={store.HOME}",
-            *shlex.split(cfg["claude_cmd"]), "--settings", str(store.HOOKS)]
+            *shlex.split(cfg["claude_cmd"]), *split_flags(row.get("flags", "")),
+            "--settings", str(store.HOOKS)]
     if session:
         cmd += ["--resume", row["sid"]] if resume else ["--session-id", row["sid"]]
     return shlex.join(cmd)
@@ -334,12 +343,13 @@ def spawn(row):
     return pane
 
 
-def new_chat(project, account, cwd, kind="claude", host="", title=""):
+def new_chat(project, account, cwd, kind="claude", host="", title="", flags=""):
     auto = {"claude": "new chat", "shell": f"term {os.path.basename(cwd) or '/'}",
             "ssh": f"ssh {host}"}[kind]
     row = store.add(project=project or store.project_of(cwd), account=account if kind == "claude" else "-",
                     kind=kind, title=title or auto, tsrc="user" if title else "auto",
-                    cwd=cwd, host=host, state="open")
+                    cwd=cwd, host=host, state="open",
+                    flags=flags if kind == "claude" else "")
     spawn(row)
     return store.get(row["id"])
 
