@@ -60,6 +60,20 @@ conversation is kept as a closed chat.
 The tag on each row (`c1`, `c2`, ...) is the account the chat runs on. New
 chats use the account shown top right; `A` changes it and it is remembered.
 
+### Copy and paste
+
+Drag over text in a chat with the mouse; on release it is copied to the system
+clipboard. Paste with your terminal's usual paste key. From the keyboard:
+leader `[`, move with vim keys, `v` to start selecting, `y` to copy.
+
+On macOS this uses `pbcopy`. For remote chats, and on Linux without a clipboard
+program, the copy goes through the terminal itself (OSC 52), so the terminal
+must allow it: in iTerm2 turn on Settings > General > Selection > "Applications
+in terminal may access clipboard". Apple's Terminal.app does not support it.
+
+To select with your terminal instead of scl, hold Option (iTerm2) or Fn
+(Terminal.app) while dragging; that selection spans both panes.
+
 Everything the panel asks (flags, a new name, which account, "close this
 chat?", the key list) appears as a float in the middle of the window. Only the
 `/` filter is typed in the panel itself, because it narrows the list as you
