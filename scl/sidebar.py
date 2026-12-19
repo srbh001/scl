@@ -24,6 +24,8 @@ New
   N           agent chat in a folder you pick
   R           chat on a remote machine
   t           terminal tab here
+  T           terminal anywhere: a folder,
+              or a remote machine
   c           start the agent in that terminal
   S           plain ssh tab
 This chat
@@ -82,6 +84,7 @@ class Sidebar:
         self.rows, self.view, self.plist = [], [], []
         self.status = {}  # id -> display status
         self.miss = {}
+        self.fg = {}  # id -> agent running by hand in a terminal tab
         self.seen_at = {}  # id -> time of last status change
         self.sel = None
         self.vanchor = None  # where a visual (v) selection started
@@ -156,20 +159,31 @@ class Sidebar:
             id_, text = r["id"], shots.get(p["pane"], "")
             st = store.get_status(id_)
             cur, old = st["status"], now - st["ts"]
-            seen = track.seen(text)
+            hooked = store.hooked(id_)
+            seen = track.seen(text, hooked)
+            self.fg[id_] = track.agent_in(r, p)
+            if track.at_prompt(r, p):
+                # only a shell: whatever an agent left on the screen is old
+                seen, text = None, ""
+                if cur != "idle":
+                    cur = "idle"
+                    store.set_status(id_, cur, "screen")
+            # a chat with hooks is told its state; the screen only fills gaps,
+            # so it waits a moment. Without hooks the screen is all there is.
+            wait = 2 if hooked else 0.3
             if seen == "working":
                 self.miss[id_] = 0
-                if cur != "working" and old > 2:
+                if cur != "working" and old > wait:
                     cur = "working"
                     store.set_status(id_, cur, "screen")
             elif seen == "waiting":
                 self.miss[id_] = 0
-                if cur != "waiting" and old > 1.5:
+                if cur != "waiting" and old > wait:
                     cur = "waiting"
                     store.set_status(id_, cur, "screen")
             else:
                 self.miss[id_] = self.miss.get(id_, 0) + 1
-                gone = self.miss[id_] >= 3 and old > 4
+                gone = self.miss[id_] >= 2 and old > (4 if hooked else 2)
                 if gone and (cur == "working"
                              or (cur == "waiting" and st["src"] == "screen")):
                     cur = "done"
@@ -402,9 +416,9 @@ class Sidebar:
             return
         # no directory given: stay in the project of the selected chat
         sel, project = self.row(), None
-        host, _, rdir = (cwd or "").partition(":")
-        if cwd and host in remote.remotes():
-            return self.create_remote(host, rdir or "~", kind, flags)
+        rhost, _, rdir = (cwd or "").partition(":")  # "box:/some/dir"
+        if cwd and rhost in remote.remotes():
+            return self.create_remote(rhost, rdir or "~", kind, flags)
         if not cwd and sel and sel["kind"] == "remote":
             return self.create_remote(sel["host"], sel["cwd"], kind, flags)
         if cwd:
@@ -413,7 +427,8 @@ class Sidebar:
             cwd, project = sel["cwd"], sel["project"]
         else:
             cwd = self.cwd
-            if self.project and store.project_of(cwd) != self.project:
+            if (kind == "claude" and self.project
+                    and store.project_of(cwd) != self.project):
                 return self.say("N to pick this project's directory")
         if not os.path.isdir(cwd):
             return self.say(f"no such directory: {cwd}")
@@ -446,22 +461,45 @@ class Sidebar:
                 self.rebuild()
                 self.open(True)
 
-    def connect(self):
-        """Pick a remote, then a folder there, and start a Claude chat in it."""
-        names = list(remote.remotes())
+    def terminal(self):
+        """A terminal anywhere: here, in a folder you pick, or on a remote
+        machine. Needs no chat to exist first."""
+        here = self.cwd.replace(os.path.expanduser("~"), "~", 1)
+        here = "here\t" + (here if len(here) < 40 else "…" + here[-38:])
+        items = [here, "in a folder…"] + [f"on {n}…" for n in remote.remotes()]
+
+        def go(item):
+            if item == here:
+                return self.create("shell", cwd=self.cwd)
+            if item.startswith("on "):
+                return self.connect("shell", item[3:-1])
+            path = self.choose_folder("New terminal", self.cwd)
+            if path:
+                self.create("shell", cwd=path)
+            elif path is None:
+                self.ask("dir: ", lambda v: v and self.create("shell", cwd=v),
+                         self.cwd + "/")
+
+        self.pick("New terminal", items, go, width=56)
+
+    def connect(self, kind="claude", host=None):
+        """Pick a remote, then a folder there, and start a chat (or, with
+        kind "shell", a terminal) in it."""
+        names = [host] if host else list(remote.remotes())
         if not names:
             return self.say("first: scl remote add NAME user@host", 8)
+        what = "New terminal" if kind == "shell" else "New chat"
 
         def folder(host):
             last = [r["cwd"] for r in self.rows
                     if r["kind"] == "remote" and r["host"] == host and r["cwd"]]
             start = os.path.dirname(last[-1]) if last else "~"
-            path = self.choose_folder("New Claude chat", start, host)
+            path = self.choose_folder(what, start, host)
             if path:
-                self.create_remote(host, path, "claude")
+                self.create_remote(host, path, kind)
             elif path is None:
                 self.ask(f"{host} dir: ", lambda v: v and self.create_remote(
-                    host, v, "claude"), last[-1] if last else "~")
+                    host, v, kind), last[-1] if last else "~")
 
         if len(names) == 1:
             folder(names[0])
@@ -525,7 +563,7 @@ class Sidebar:
             return self.poll()
         if not p or r["kind"] != "shell":
             return self.say("t opens a terminal, then c starts an agent in it")
-        if p["cmd"] not in ("bash", "zsh", "fish", "sh", "dash"):
+        if p["cmd"] not in track.SHELLS:
             return self.say(f"terminal is busy running {p['cmd']}")
         mux.tmux("send-keys", "-t", p["pane"],
                  f"{shlex.quote(mux.SCL_BIN)} claude -a {shlex.quote(self.account)}",
@@ -708,6 +746,8 @@ class Sidebar:
                 self.ask("dir: ", lambda v: v and self.create(cwd=v), self.cwd + "/")
         elif k in ("t", "s"):
             self.create("shell")
+        elif k == "T":
+            self.terminal()
         elif k == "c":
             self.start_claude()
         elif k == "S":
@@ -883,7 +923,7 @@ class Sidebar:
                 continue
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
             who = r["account"] if r["kind"] in (*store.AGENTS, "remote") else (
-                "terminal" if r["kind"] == "shell" else "ssh")
+                (self.fg.get(r["id"]) or "terminal") if r["kind"] == "shell" else "ssh")
             folder = os.path.basename(r["cwd"].rstrip("/"))
             word, colour = words.get(st, ("closed" if closed else "", "soft"))
             bits = [(who, "soft"), (age(when), "soft"), (word, colour),
@@ -900,6 +940,7 @@ class Sidebar:
         if not self.view:
             self.put(top + 1, 2, "no chats here yet", T("soft"))
             self.hints(top + 3, [("n", "new chat"), ("R", "on a remote")])
+            self.hints(top + 4, [("t", "terminal"), ("T", "terminal anywhere")])
         self.put(h - 3, 0, "─" * w, T("faint"))
         if self.mode == "menu":
             y0 = max(top, h - 4 - len(self.menu))

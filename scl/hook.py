@@ -22,6 +22,8 @@ def main():
     if not row or row["kind"] not in store.AGENTS:
         return 0
     ev = d.get("hook_event_name", "")
+    if not store.hooked(id_):
+        store.hooked(id_, True)
     if d.get("agent_id") and ev != "PermissionRequest":
         return 0  # subagent chatter; the main loop reports for itself
     changes = {}

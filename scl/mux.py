@@ -402,6 +402,7 @@ def spawn(row):
     pane = tmux(*args, *([cmd] if cmd else []), check=True)
     tmux("set-option", "-p", "-t", pane, "@scl_id", row["id"])
     store.update(row["id"], state="open")
+    store.hooked(row["id"], False)  # learned again from the new process
     if row["kind"] != "remote":
         store.set_status(row["id"], "idle", "scl")
     return pane

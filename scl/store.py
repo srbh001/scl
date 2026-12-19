@@ -398,8 +398,21 @@ def update(id_, **kw):
 def remove(id_):
     with _lock():
         _write([r for r in _read() if r["id"] != id_])
+    for f in (STATUS / id_, STATUS / f"{id_}.hooked"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def hooked(id_, on=None):
+    """Whether this chat's agent reports through hooks. Then its own word
+    counts for "asking", not what the screen looks like."""
+    f = STATUS / f"{id_}.hooked"
+    if on is None:
+        return f.exists()
     try:
-        (STATUS / id_).unlink()
+        f.touch() if on else f.unlink()
     except OSError:
         pass
 

@@ -35,7 +35,7 @@ API key.
 
 In the panel: `j`/`k` or the mouse wheel move, `enter` or a click opens, `n`
 new chat in the same folder, `N` new chat in a directory, `t` terminal
-tab, `c` start the agent in that terminal, `S` ssh, `r` rename, `d` close, `D` delete, `v` select several, `a` move the chat to
+tab, `T` terminal in a folder you pick or on a remote machine, `c` start the agent in that terminal, `S` ssh, `r` rename, `d` close, `D` delete, `v` select several, `a` move the chat to
 another account, `A` account for new chats (Claude, Codex, DeepSeek), `p`/`P` project filter, `m` move
 the chat to a project, `/` filter, `H` closed chats, `?` help, `q` quit.
 
@@ -146,6 +146,12 @@ Change the leader, panel width or the claude and codex commands in
   `--settings ~/.scl/hooks-settings.json`. Your own settings are not edited.
 - Codex chats report through Codex's hooks in the same way, passed with `-c`
   on its command line.
+- If you type `claude` or `codex` (or an alias of them) into a terminal tab
+  yourself, scl notices by the program running in the tab: the row takes the
+  agent's title and shows `claude` instead of `terminal`, and goes back to
+  `term <folder>` when the agent exits. Such a chat has no hooks, so its state
+  is read off the screen, a second or two behind. Leader `c` (`scl claude`)
+  starts it with hooks instead.
 - Every chat's screen is also read once a second. That is what makes shell and
   ssh chats work: an agent running on a remote machine still draws "esc to
   interrupt" or a permission prompt in the local pane, and sets the pane title,

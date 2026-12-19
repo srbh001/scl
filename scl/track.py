@@ -6,22 +6,50 @@ import socket
 from . import store
 
 # What a terminal agent prints while busy / while asking. Read off the screen,
-# so it also works for agents the hooks cannot reach.
+# so it also works for agents the hooks cannot reach: one typed by hand into a
+# terminal tab, or one running over ssh.
 RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
+# Only the shape of a real question box. A sentence like "Do you want to ..."
+# in an agent's reply is not one, and would leave the bullet stuck on.
 RE_WAITING = re.compile(
-    r"Do you want to |❯\s*1\.\s*Yes|\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)"
-    r"|Enter to (select|confirm)|waiting for your (input|approval)"
-    r"|Would you like to |›\s*1\.\s*Yes|enter confirm · esc", re.I)
+    r"[❯›]\s*1\.\s*Yes|\(y/n\)|\[y/N\]|\[Y/n\]|Allow (once|always)"
+    r"|Enter to (select|confirm)|enter confirm · esc", re.I)
 RE_LIMIT = re.compile(
     r"hit your (\w+ )?limit|usage limit reached|limit reached\s*\S?\s*resets"
     r"|out of extra usage|limit will reset|reached your usage limit", re.I)
+SHELLS = ("bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu")
+AGENT_CMDS = ("claude", "codex")
 
 
-def seen(text):
-    if RE_WORKING.search(text):
+def seen(text, hooked=False):
+    """working / waiting / None from the bottom of a screen. An agent's
+    status line and question box sit at the very bottom, so older text
+    further up does not count. A chat that reports through hooks says for
+    itself when it is asking."""
+    lines = text.splitlines()
+    if RE_WORKING.search("\n".join(lines[-8:])):
         return "working"
-    if RE_WAITING.search(text):
+    if not hooked and RE_WAITING.search("\n".join(lines[-12:])):
         return "waiting"
+    return None
+
+
+def at_prompt(r, p):
+    """A terminal tab with nothing running in it: just the shell."""
+    return r["kind"] == "shell" and p["cmd"] in SHELLS
+
+
+def agent_in(r, p):
+    """The agent typed by hand into a terminal tab ("claude", "codex"), told
+    by the program running in front there. None if there is none."""
+    if r["kind"] != "shell":
+        return None
+    if p["cmd"] in AGENT_CMDS:
+        return p["cmd"]
+    # installed through node: the program is "node", but Claude marks its
+    # window title with a leading symbol
+    if p["cmd"] in ("node", "bun") and re.match(r"^[^\w\s/~\[(]+ ", p["title"] or ""):
+        return "claude"
     return None
 
 
@@ -44,7 +72,11 @@ def follow(r, p):
     """Keep a row's title and folder in step with its pane."""
     if r["kind"] == "shell":
         if p["path"]:  # follow the terminal's cd
-            name = f"term {os.path.basename(p['path']) or '/'}"
+            folder = os.path.basename(p["path"]) or "/"
+            name = f"term {folder}"
+            agent = agent_in(r, p)
+            if agent:  # an agent is running in it: show what it is doing
+                name = clean_title(p["title"], p["path"])[:80] or f"{agent} {folder}"
             auto = r["tsrc"] == "auto"
             if p["path"] != r["cwd"] or (auto and name != r["title"]):
                 store.update(r["id"], cwd=p["path"], **({"title": name} if auto else {}))

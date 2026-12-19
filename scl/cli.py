@@ -44,7 +44,7 @@ def cmd_blank(a):
     lead = store.config()["leader"]
     text = ["no chat open", "", "n      new chat", "N      new chat in a folder",
             "R      new chat on a remote machine", "A      Claude, Codex or DeepSeek",
-            "t      terminal tab",
+            "t      terminal tab here", "T      terminal in a folder or on a remote",
             "enter  open the selected chat", "?      all keys", "",
             f"{lead} w   jump between panel and chat"]
 
@@ -487,13 +487,17 @@ def cmd_dump(a):
     for r, p in live:
         text = shots.get(p["pane"], "")
         st = store.get_status(r["id"])
-        cur, old, seen = st["status"], now - st["ts"], track.seen(text)
-        new = None
-        if seen == "working" and cur != "working" and old > 2:
+        hooked = store.hooked(r["id"])
+        cur, old, seen = st["status"], now - st["ts"], track.seen(text, hooked)
+        new, wait = None, 2 if hooked else 0.3
+        if track.at_prompt(r, p):  # only a shell: nothing is running
+            seen, text = None, ""
+            new = "idle" if cur != "idle" else None
+        elif seen == "working" and cur != "working" and old > wait:
             new = "working"
-        elif seen == "waiting" and cur != "waiting" and old > 1.5:
+        elif seen == "waiting" and cur != "waiting" and old > wait:
             new = "waiting"
-        elif seen is None and old > 6 and (
+        elif seen is None and old > 4 and (
                 cur == "working" or (cur == "waiting" and st["src"] == "screen")):
             new = "done"
         if new:
