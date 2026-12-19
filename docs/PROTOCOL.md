@@ -56,7 +56,7 @@ that wins.
 | `scl switch ID ACCOUNT` | `a` | restarts the chat under another of the remote's logins | nothing, or an error |
 | `scl close ID` | `x` | stops the chat | nothing, or an error |
 | `scl accounts` | setup | none | account names and login emails |
-| `scl lsdir PATH` | the folder picker | none | the absolute path, then one line per sub-folder (`g name` if it is a git repo, `- name` if not) |
+| `scl lsdir PATH` | the folder picker | none | the absolute path, then one line per sub-folder (`g name` if it is a git repo, `- name` if not), or `! unreadable` if the folder may be entered but not listed. Exit code 1 if it is not a folder. |
 
 Arguments are shell-quoted by the local side. A non-zero exit code means the
 request failed, and the last line of stderr is shown in the panel.

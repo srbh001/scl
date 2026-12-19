@@ -15,9 +15,15 @@ BACK = (curses.KEY_BACKSPACE, "\x7f", "\b")
 
 
 def lsdir(path):
-    """(absolute path, [(name, is_git_repo)]) for the folders inside `path`."""
+    """(absolute path, [(name, is_git_repo)], listable) for a folder.
+
+    The path is None if it is not a folder. A folder you may enter but not
+    list (no read permission) comes back with listable False.
+    """
     p = os.path.abspath(os.path.expanduser(path or "~"))
-    out = []
+    if not os.path.isdir(p):
+        return None, [], False
+    out, ok = [], True
     try:
         with os.scandir(p) as it:
             for e in it:
@@ -27,8 +33,8 @@ def lsdir(path):
                 except OSError:
                     pass
     except OSError:
-        pass
-    return p, sorted(out, key=lambda x: x[0].lower())
+        ok = False
+    return p, sorted(out, key=lambda x: x[0].lower()), ok
 
 
 def listing(host, path):
@@ -37,13 +43,15 @@ def listing(host, path):
     rc, out, _ = remote.run(host, ["lsdir", path])
     lines = [store.clean(x) for x in out.splitlines()[:2000]]
     if rc or not lines or not lines[0].startswith("/"):
-        return None, []
-    dirs = []
+        return None, [], False
+    dirs, ok = [], True
     for line in lines[1:]:
         flag, _, name = line.partition(" ")
-        if name and "/" not in name:
+        if flag == "!":
+            ok = False
+        elif name and "/" not in name:
             dirs.append((name, flag == "g"))
-    return lines[0], dirs
+    return lines[0], dirs, ok
 
 
 class Box:
@@ -192,7 +200,10 @@ class Folder(Box):
     def run(self, host, start):
         self.host = host
         self.path, self.dirs, self.filter, self.sel, self.err = "/", [], "", 0, ""
+        self.listable = True
         self.go(start)
+        if self.err:  # the starting folder is gone: begin at home
+            self.go("~")
         while True:
             self.draw()
             k = self.key()
@@ -200,11 +211,17 @@ class Folder(Box):
             if k == "\x1b":
                 return None
             if k in ENTER:
-                if self.sel == 0:
+                if self.sel > 0:
+                    self.go(os.path.join(self.path, items[self.sel - 1][0]))
+                elif self.filter:  # nothing listed matches: try the typed name
+                    self.go(os.path.join(self.path, self.filter))
+                else:
                     return self.path
-                self.go(os.path.join(self.path, items[self.sel - 1][0]))
             elif k in ("\t", curses.KEY_RIGHT, "/"):
-                if items and (self.filter or self.sel):
+                names = [n for n, _ in items]
+                if self.filter and (self.filter in names or not names):
+                    self.go(os.path.join(self.path, self.filter))
+                elif items and (self.filter or self.sel):
                     self.go(os.path.join(self.path, items[max(0, self.sel - 1)][0]))
             elif k in (curses.KEY_DOWN, "\x0e"):
                 self.sel += 1
@@ -224,14 +241,15 @@ class Folder(Box):
                 self.go("~")
             elif isinstance(k, str) and k.isprintable():
                 self.filter += k
-                self.sel = 1 if self.items() else 0
+                self.sel, self.err = (1 if self.items() else 0), ""
 
     def go(self, path):
-        p, dirs = listing(self.host, path)
+        p, dirs, ok = listing(self.host, path)
         if p is None:
-            self.err = "cannot read that folder"
+            self.err = f"no folder {path}"
             return
         self.path, self.dirs, self.filter, self.sel, self.err = p, dirs, "", 0, ""
+        self.listable = ok
 
     def items(self):
         f = self.filter.lower()
@@ -264,8 +282,13 @@ class Folder(Box):
                 self.put(y + 2 + n, x + 2, name[:w - 8], theme.c("blue" if git else "fg", bg))
                 if git:
                     self.put(y + 2 + n, x + w - 4, "git", theme.c("soft", bg))
+        if not self.listable and len(rows) == 1:
+            self.put(y + 4, x + 2, "you may not list this folder"[:w - 2],
+                     theme.c("yellow", "float"))
+            self.put(y + 5, x + 2, "type the next folder's name, then enter"[:w - 2],
+                     theme.c("soft", "float"))
         if self.err:
-            self.put(y + h - 1, x, self.err[:w], theme.c("red", "float"))
+            self.put(y + h - 1, x, self.err[-w:], theme.c("red", "float"))
         self.scr.refresh()
 
 

@@ -314,8 +314,12 @@ def cmd_dump(a):
 def cmd_lsdir(a):
     """Folders inside a path, for the folder picker on another machine."""
     from . import popup
-    p, dirs = popup.lsdir(a.path)
+    p, dirs, ok = popup.lsdir(a.path)
+    if p is None:
+        return 1
     print(p)
+    if not ok:
+        print("! unreadable")
     for name, git in dirs:
         print(f"{'g' if git else '-'} {store.clean(name)}")
     return 0
