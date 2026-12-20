@@ -52,7 +52,8 @@ From anywhere: {lead} then
   n t r       new chat / terminal / remote
   c           agent in this terminal
   a           switch account
-  z           hide or show the panel
+  F           full mode: the chat fills the
+              window; again to come back
   [           scroll back
   backspace   send a real {lead}
 """
@@ -458,7 +459,7 @@ class Sidebar:
             args.append(f"--flags={flags}")
         slot = next((p for p in self.plist
                      if p["win"] == self.win and p["pane"] != self.pane), None)
-        if slot and not slot["zoom"]:
+        if slot:
             args.append(f"--size={slot['size']}")
         rc, out, err = remote.run(host, args, 30)
         if rc:

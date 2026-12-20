@@ -120,6 +120,9 @@ bind-key c send-keys "~/.local/bin/scl claude" Enter
 bind-key a select-pane -t "{{left}}" \\; send-keys -t "{{left}}" a
 bind-key / select-pane -t "{{left}}" \\; send-keys -t "{{left}}" /
 bind-key ? select-pane -t "{{left}}" \\; send-keys -t "{{left}}" ?
+# full mode: the chat takes the whole window (again to bring the panel back)
+bind-key F resize-pane -Z -t "{{right}}"
+bind-key f resize-pane -Z -t "{{right}}"
 bind-key z resize-pane -Z -t "{{right}}"
 bind-key q detach-client
 bind-key d detach-client
@@ -267,7 +270,7 @@ def fit_pool(win, sidebar, plist):
     switching look slow.
     """
     slot = next((p for p in plist if p["win"] == win and p["pane"] != sidebar), None)
-    if not slot or slot["zoom"]:
+    if not slot:
         return
     cmds, done = [], set()
     w, h = slot["size"].split("x")

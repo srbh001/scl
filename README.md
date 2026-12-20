@@ -41,8 +41,8 @@ the chat to a project, `/` filter, `H` closed chats, `?` help, `q` quit.
 
 From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
 `j`/`k` next/previous chat, `n` new chat, `t` new terminal, `c` start Claude
-in the terminal you are in, `a` switch account, `z` hide the
-panel, `[` scroll, `q` quit, `backspace` send a real `C-w`.
+in the terminal you are in, `a` switch account, `F` full mode (the chat
+fills the window; `F` again brings the panel back), `[` scroll, `q` quit, `backspace` send a real `C-w`.
 
 A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
