@@ -61,7 +61,9 @@ _fg = {}  # (pane, program name) -> agent or None, so ps runs once per program
 def _agent_from_ps(tty):
     """Look at the command lines of what runs in front on a terminal."""
     try:
-        out = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty.replace("/dev/", "")],
+        # one -o each: macOS reads "stat=,args=" as a single column
+        out = subprocess.run(["ps", "-o", "stat=", "-o", "args=", "-t",
+                              tty.replace("/dev/", "")],
                              capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
         return None
@@ -73,6 +75,12 @@ def _agent_from_ps(tty):
         name = os.path.basename(words[0]).lstrip("-")
         if name in AGENT_CMDS:
             return name
+        if name.startswith("codex-"):  # codex-aarch64-apple-darwin
+            return "codex"
+        if name in ("node", "bun", "deno") and len(words) > 1:  # node .../bin/codex
+            script = os.path.basename(words[1])
+            if script in AGENT_CMDS:
+                return script
         # run through node, or under the name of its version file
         m = re.search(r"/claude/versions/|claude-code|@openai/codex|/codex[-/]", args)
         if m:
