@@ -48,7 +48,13 @@ A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
 directory, which is how a new project appears.
 
-Starting a chat (`n`, `N`, `R`) first asks which flags it gets, as a menu:
+For a remote chat (`R`, or `n` on an existing remote chat), choose the remote
+agent/account explicitly. The menu shows each login alongside its agent
+(Claude or Codex), even when there is only one login. The remote keeps its own
+accounts; the local `A` selection does not choose the remote agent. Starting an
+agent with `c` in a remote terminal offers the same choice.
+
+Starting a chat then asks which flags it gets, as a menu:
 
 - `none`
 - your named presets: first the ones that work with every agent (highlighted),
@@ -71,8 +77,9 @@ single account when that account needs its own:
     scl presets rm fast
 
 `yolo` then starts a Claude, Codex or DeepSeek chat without permission prompts,
-whichever account is selected. scl starts with `yolo` (Claude and Codex) and
-`plan` (Claude). They live in `~/.scl/presets.tsv`: name, where (an agent or
+whichever account is selected. Remote chats use the chosen remote agent's
+presets, so choosing Codex does not send Claude flags. scl starts with `yolo`
+(Claude and Codex) and `plan` (Claude). They live in `~/.scl/presets.tsv`: name, where (an agent or
 an account), flags. In the menu, typing `fast=--model haiku` under
 `type flags…` also saves a preset. Presets work outside the menu as
 `scl new --flags=@yolo` and `scl claude @yolo`.
@@ -178,7 +185,7 @@ Change the leader, panel width or the claude and codex commands in
 
 `remote add` copies scl to the remote (`~/.scl-src`, linked from
 `~/.local/bin/scl`). The remote needs tmux, python3 and its own logged-in
-`claude`. After that the remote's chats appear in your panel under
+`claude` and/or `codex`. After that the remote's chats appear in your panel under
 `prod:project`, with the same bullets.
 
 - `enter` attaches to the chat over ssh. `n` on a remote chat starts another in
@@ -187,9 +194,9 @@ Change the leader, panel width or the claude and codex commands in
 - `d` hides the chat in your panel and leaves it running on the remote. `x`
   stops it on the remote.
 
-`R` (or leader `r`) starts a Claude chat on a remote: pick the machine, then
-the folder in a popup. `N` uses the same popup for local folders: type to
-filter, `enter` goes into the highlighted folder, `enter` on "use this folder"
+`R` (or leader `r`) starts an agent chat on a remote: pick the machine, then
+the folder in a popup, its agent/account, and flags. `N` uses the same popup
+for local folders: type to filter, `enter` goes into the highlighted folder, `enter` on "use this folder"
 chooses it, backspace goes up.
 
 Remotes stay on your version: when the panel sees a remote running different

@@ -195,11 +195,12 @@ def _presets():
     return out
 
 
-def presets(account):
+def presets(account, agent=None):
     """What each preset name means for this account, as an ordered
     [(name, flags, for_all)]. `for_all` names work with every agent and come
-    first."""
-    agent, rows = agent_of(account), _presets()
+    first. `agent` can supply a remote account's agent without consulting
+    this machine's accounts."""
+    agent, rows = agent or agent_of(account), _presets()
     mine, has = {}, {}
     for n, where, f in rows:
         if where in AGENTS:
@@ -374,7 +375,7 @@ def add(**kw):
         row.update(kw)
         row.update(id=new, created=row["created"] or now(),
                    updated=row["updated"] or now())
-        row.setdefault("state", "open")
+        row["state"] = row["state"] or "open"
         rows.append(row)
         _write(rows)
     return row

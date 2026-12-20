@@ -137,6 +137,8 @@ class Menu(Box):
     where the cursor was."""
 
     def run(self, items, i, multi=False):
+        if not items:
+            return None
         i = max(0, min(i, len(items) - 1))
         marked = set()
         while True:

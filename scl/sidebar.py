@@ -99,6 +99,7 @@ class Sidebar:
         self.prompt, self.buf, self.on_done, self.live = "", "", None, False
         self.menu, self.menu_i, self.on_pick = [], 0, None
         self.rerr, self.raccts, self.rts, self.rlimit = {}, {}, {}, set()
+        self.ragents = {}  # host -> {account: agent}, from the remote's accounts
         self.pushed, self.last_key = set(), 0
         m = re.search(r"(\d+\.\d+)", mux.tmux("-V"))
         self.tmux_version = float(m.group(1)) if m else 0.0
@@ -230,13 +231,16 @@ class Sidebar:
             self.say(f"{name}: " + ("scl updated" if not rc else f"update failed {err}"), 6)
         local = {r["sid"]: r for r in store.load()
                  if r["kind"] == "remote" and r["host"] == name}
-        accts, alive = [], set()
+        accts, agents, alive = [], {}, set()
+        lines = out.splitlines()
         # The remote's answer is data from another machine: check every field
         # and cap how much of it we take.
-        for line in out.splitlines()[:400]:
+        for line in lines[:400]:
             f = [store.clean(x)[:200] for x in line.split("\t")]
             if f[0] == "A" and len(f) > 1 and remote.NAME.match(f[1]):
                 accts.append(f[1])
+                if len(f) > 2 and f[2] in store.AGENTS:
+                    agents[f[1]] = f[2]
             elif f[0] == "S" and len(f) >= 10:
                 rid, project, account, kind, title, cwd, status, ts, lim = f[1:10]
                 if not remote.RID.match(rid) or status not in remote.STATUSES:
@@ -253,17 +257,22 @@ class Sidebar:
                 else:
                     if row["tsrc"] != "user":
                         new["title"] = title
-                    store.update(row["id"], **new)
+                    if any(row.get(k) != v for k, v in new.items()):
+                        store.update(row["id"], **new)
+                if kind in store.AGENTS:
+                    agents.setdefault(account, kind)  # older remotes omit A's agent
                 if self.rts.get(row["id"]) != ts:
                     self.rts[row["id"]] = ts
                     store.set_status(row["id"], status, "remote")
                 (self.rlimit.add if lim == "1" else self.rlimit.discard)(row["id"])
                 self.rfg[row["id"]] = f[10] if len(f) > 10 and f[10] in store.AGENTS else ""
         for rid, row in local.items():
-            if rid not in alive and row["state"] == "open":
+            # A truncated reply cannot prove an unlisted chat has closed.
+            if len(lines) <= 400 and rid not in alive and row["state"] == "open":
                 mux.drop_pane(row["id"])
                 store.update(row["id"], state="closed")
         self.raccts[name] = accts
+        self.ragents[name] = agents
 
     def rebuild(self):
         f = self.filter.lower()
@@ -343,16 +352,15 @@ class Sidebar:
                           *[f"--{k}={v}" for k, v in kw.items()]])
         mux.tmux("display-popup", "-E", "-c", client, "-w", str(w), "-h", str(h),
                  *(["-B"] if fancy else []), cmd)
-        end = time.time() + 900
-        while not out.exists() and time.time() < end:
-            time.sleep(0.03)
+        # display-popup -E waits for the child to exit. If it failed to start
+        # or was closed externally, there is no answer file to wait for.
+        self.scr.clearok(True)
+        self.last_poll = 0
         try:
             text = out.read_text()
             out.unlink()
         except OSError:
             return None
-        self.scr.clearok(True)
-        self.last_poll = 0
         return (True, text[3:]) if text.startswith("ok\n") else (False, "")
 
     def choose_folder(self, title, start, host=""):
@@ -360,16 +368,16 @@ class Sidebar:
         res = self.popup("folder", title, 18, 76, initial=start, host=host)
         return None if res is None else res[1]
 
-    def want_flags(self, kind, flags, again, account=None):
+    def want_flags(self, kind, flags, again, account=None, agent=None):
         """Ask which flags a new chat gets. The menu lists the presets that
         work with every agent first, then this account's own, then flags
         typed lately; several can be ticked. True = asked (and `again` runs
         with the answer)."""
-        if kind != "claude" or flags is not None or self.cfg.get("ask_flags") == "off":
+        if kind not in store.AGENTS or flags is not None or self.cfg.get("ask_flags") == "off":
             return False
         account = self.account if account is None else account
-        agent = store.agent_of(account)
-        known = store.presets(account)
+        agent = agent or store.agent_of(account)
+        known = store.presets(account, agent=agent)
         recent = [r for r in store.recent_flags(agent)
                   if r not in [f for _, f, _ in known]]
 
@@ -420,8 +428,6 @@ class Sidebar:
         return True
 
     def create(self, kind="claude", cwd=None, host="", flags=None):
-        if self.want_flags(kind, flags, lambda v: self.create(kind, cwd, host, v)):
-            return
         # no directory given: stay in the project of the selected chat
         sel, project = self.row(), None
         rhost, _, rdir = (cwd or "").partition(":")  # "box:/some/dir"
@@ -429,6 +435,8 @@ class Sidebar:
             return self.create_remote(rhost, rdir or "~", kind, flags)
         if not cwd and sel and sel["kind"] == "remote":
             return self.create_remote(sel["host"], sel["cwd"], kind, flags)
+        if self.want_flags(kind, flags, lambda v: self.create(kind, cwd, host, v)):
+            return
         if cwd:
             cwd = os.path.abspath(os.path.expanduser(cwd))
         elif sel and os.path.isdir(sel["cwd"]):
@@ -449,12 +457,39 @@ class Sidebar:
         mux.show(r["id"], self.win, self.pane, True)
         self.poll()
 
-    def create_remote(self, host, cwd, kind, flags=None):
-        # the other machine has its own accounts; its Claude presets are ours
+    def remote_account(self, host, again):
+        """Always choose a remote login explicitly, showing which agent it runs."""
+        if not self.raccts.get(host):
+            self.sync(host)
+        accounts = self.raccts.get(host, [])
+        if not accounts:
+            return self.say(f"{host}: {self.rerr.get(host) or 'no accounts available'}", 8)
+        agents = self.ragents.get(host, {})
+        items = [f"{a}\t{agents.get(a, 'choose agent next')}" for a in accounts]
+
+        def chosen(item):
+            account = accounts[items.index(item)]
+            agent = agents.get(account)
+            if agent:
+                again(account, agent)
+            else:  # old dumps may not report the agent for an unused account
+                self.pick(f"Agent for {account} on {host}", list(store.AGENTS),
+                          lambda v: again(account, v))
+
+        self.pick(f"Agent / account on {host}", items, chosen, width=60)
+
+    def create_remote(self, host, cwd, kind, flags=None, account=None, agent=None):
+        if kind in store.AGENTS and account is None:
+            return self.remote_account(host, lambda a, g: self.create_remote(
+                host, cwd, kind, flags, a, g))
+        # Use the chosen remote agent's presets, not the local default login.
         if self.want_flags(kind, flags,
-                           lambda v: self.create_remote(host, cwd, kind, v), ""):
+                           lambda v: self.create_remote(host, cwd, kind, v, account, agent),
+                           "", agent=agent):
             return
         args = ["new", "-d", cwd] + (["--shell"] if kind == "shell" else [])
+        if account is not None:
+            args += ["-a", account]
         if flags:
             args.append(f"--flags={flags}")
         slot = next((p for p in self.plist
@@ -469,6 +504,8 @@ class Sidebar:
         self.rows = store.load()
         for r in self.rows:
             if r["kind"] == "remote" and r["host"] == host and r["sid"] == rid:
+                if self.project:
+                    self.project = r["project"]
                 self.filter, self.sel = "", r["id"]
                 self.rebuild()
                 self.open(True)
@@ -531,6 +568,8 @@ class Sidebar:
     def pick(self, title, items, on_pick, start=0, width=44, multi=False):
         """Menu. With `multi` several items can be ticked and on_pick gets
         (ticked indexes, cursor index) instead of the item."""
+        if not items:
+            return
         res = self.popup("multi" if multi else "menu", title, len(items), width,
                          items=json.dumps(items), initial=start)
         if res is not None:
@@ -570,9 +609,12 @@ class Sidebar:
         r = self.row()
         p = mux.pane_of(r["id"], self.plist) if r else None
         if p and r["kind"] == "remote" and r["account"] == "terminal":
-            mux.tmux("send-keys", "-t", p["pane"], "~/.local/bin/scl claude", "Enter")
-            mux.show(r["id"], self.win, self.pane, True)
-            return self.poll()
+            def start(account, agent):
+                cmd = f"~/.local/bin/scl {agent} -a {shlex.quote(account)}"
+                mux.tmux("send-keys", "-t", p["pane"], cmd, "Enter")
+                mux.show(r["id"], self.win, self.pane, True)
+                self.poll()
+            return self.remote_account(r["host"], start)
         if not p or r["kind"] != "shell":
             return self.say("t opens a terminal, then c starts an agent in it")
         if p["cmd"] not in track.SHELLS:

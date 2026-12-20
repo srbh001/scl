@@ -3,6 +3,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 
 from . import store
 
@@ -55,7 +56,7 @@ def at_prompt(r, p):
     return r["kind"] == "shell" and p["cmd"] in SHELLS
 
 
-_fg = {}  # (pane, program name) -> agent or None, so ps runs once per program
+_fg = {}  # pane -> (program name, tty, checked at, agent); short-lived ps cache
 
 
 def _agent_from_ps(tty):
@@ -94,17 +95,22 @@ def agent_in(r, p):
 
     tmux's name for that program is enough on Linux. On macOS Claude shows
     up under its version number ("2.1.34"), and an npm install shows up as
-    "node", so anything unfamiliar is looked up once with ps."""
+    "node", so anything unfamiliar is looked up with ps and briefly cached."""
     if r["kind"] != "shell" or p["cmd"] in SHELLS:
+        _fg.pop(p["pane"], None)
         return None
     if p["cmd"] in AGENT_CMDS:
+        _fg.pop(p["pane"], None)
         return p["cmd"]
-    key = (p["pane"], p["cmd"])
-    if key not in _fg:
+    key = (p["cmd"], p.get("tty", ""))
+    cached, now = _fg.get(p["pane"]), time.monotonic()
+    if not cached or cached[:2] != key or now - cached[2] >= 5:
         if len(_fg) > 500:
             _fg.clear()
-        _fg[key] = _agent_from_ps(p.get("tty", "")) if p.get("tty") else None
-    return _fg[key]
+        agent = _agent_from_ps(key[1]) if key[1] else None
+        cached = (*key, now, agent)
+        _fg[p["pane"]] = cached
+    return cached[3]
 
 
 def limit(text):

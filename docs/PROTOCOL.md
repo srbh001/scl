@@ -51,7 +51,7 @@ that wins.
 | Request | Sent when | Effect on the remote | Reply |
 | --- | --- | --- | --- |
 | `scl dump` | every 3 seconds | tidies its own records (see below) | the chat list |
-| `scl new -d DIR [--shell]` | `n`, `N`, `R`, `t` | starts a chat in `DIR` | the new chat id |
+| `scl new -d DIR [-a ACCOUNT] [--shell]` | `n`, `N`, `R`, `t` | starts a chat in `DIR` | the new chat id |
 | `scl attach ID` | opening a chat | shows that chat in the ssh terminal | the live screen |
 | `scl switch ID ACCOUNT` | `a` | restarts the chat under another of the remote's logins | nothing, or an error |
 | `scl close ID` | `x` | stops the chat | nothing, or an error |
@@ -66,15 +66,21 @@ request failed, and the last line of stderr is shown in the panel.
 Plain text, one record per line, fields separated by tabs:
 
     V   1   3f9c2a71b0de
-    A   claude1
-    A   claude2
+    A   claude1  claude
+    A   codex1   codex
     S   34b3cc  webapp  claude1  claude  Fix login redirect  /home/u/webapp  done  1797659400.33  0
 
 | Line | Fields |
 | --- | --- |
 | `V` | protocol version, then a fingerprint of the remote's scl code. A reply that does not start with `V` is treated as "unreachable". |
-| `A` | one account name the remote has |
+| `A` | account name, then its agent (`claude` or `codex`); older remotes may omit the agent |
 | `S` | chat id, project, account, kind (`claude`, `codex` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message), agent typed by hand into a terminal (`claude`, `codex` or empty) |
+
+The local panel asks which remote agent/account to use before starting an agent
+chat and passes that account explicitly with `-a`. If an older remote omits the
+agent, the panel infers it from that account's open chats, or asks which agent
+the account runs before offering flag presets. Older panels ignore the added
+agent field.
 
 Status is one of `idle`, `working`, `waiting` (the agent asked something),
 `done` (finished).
@@ -95,6 +101,8 @@ whose ssh connection died. Only open chats are listed.
 - A remote chat that is no longer listed is marked closed locally.
 - A row you hid (`d`) is skipped: it stays hidden and the remote is not told.
   `scl remote unhide NAME` removes those markers.
+- If a reply exceeds the 400-line limit, chats missing from the truncated list
+  stay open locally until a complete reply confirms they have closed.
 - A failed request marks the remote "offline" in the panel. Its rows stay.
 
 ## Opening a chat (`scl attach ID`)

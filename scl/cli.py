@@ -515,8 +515,8 @@ def cmd_dump(a):
     """Print this machine's open chats and their state, one per line."""
     store.init()
     print(f"V\t1\t{remote.code_version()}")
-    for n in store.accounts():
-        print(f"A\t{n}")
+    for n, agent in store.agents().items():
+        print(f"A\t{n}\t{agent}")
     rows = [r for r in store.load() if r["state"] == "open" and r["kind"] != "remote"]
     up = mux.server_up()
     plist = mux.panes() if up else []
@@ -710,7 +710,7 @@ def main(argv=None):
     s.add_argument("-a", "--account")
     s.add_argument("-d", "--dir")
     s.add_argument("-t", "--title")
-    s.add_argument("--flags", help="extra claude flags, as --flags='...'")
+    s.add_argument("--flags", help="extra agent flags, as --flags='...'")
     s.add_argument("--shell", action="store_true")
     s.add_argument("--ssh", metavar="HOST")
     s.add_argument("--size", metavar="WxH", help="start it at this size")
