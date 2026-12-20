@@ -85,6 +85,7 @@ class Sidebar:
         self.status = {}  # id -> display status
         self.miss = {}
         self.fg = {}  # id -> agent running by hand in a terminal tab
+        self.rfg = {}  # the same for terminals on remotes
         self.seen_at = {}  # id -> time of last status change
         self.sel = None
         self.vanchor = None  # where a visual (v) selection started
@@ -256,6 +257,7 @@ class Sidebar:
                     self.rts[row["id"]] = ts
                     store.set_status(row["id"], status, "remote")
                 (self.rlimit.add if lim == "1" else self.rlimit.discard)(row["id"])
+                self.rfg[row["id"]] = f[10] if len(f) > 10 and f[10] in store.AGENTS else ""
         for rid, row in local.items():
             if rid not in alive and row["state"] == "open":
                 mux.drop_pane(row["id"])
@@ -931,7 +933,8 @@ class Sidebar:
                          | (B if st in ("done", "waiting") or bg else 0))
                 continue
             when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
-            who = r["account"] if r["kind"] in (*store.AGENTS, "remote") else (
+            who = (self.rfg.get(r["id"]) or r["account"]) if r["kind"] == "remote" else (
+                r["account"]) if r["kind"] in store.AGENTS else (
                 (self.fg.get(r["id"]) or "terminal") if r["kind"] == "shell" else "ssh")
             folder = os.path.basename(r["cwd"].rstrip("/"))
             word, colour = words.get(st, ("closed" if closed else "", "soft"))

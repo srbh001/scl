@@ -74,7 +74,7 @@ Plain text, one record per line, fields separated by tabs:
 | --- | --- |
 | `V` | protocol version, then a fingerprint of the remote's scl code. A reply that does not start with `V` is treated as "unreachable". |
 | `A` | one account name the remote has |
-| `S` | chat id, project, account, kind (`claude`, `codex` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message) |
+| `S` | chat id, project, account, kind (`claude`, `codex` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message), agent typed by hand into a terminal (`claude`, `codex` or empty) |
 
 Status is one of `idle`, `working`, `waiting` (the agent asked something),
 `done` (finished).

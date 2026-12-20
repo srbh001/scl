@@ -555,7 +555,8 @@ def cmd_dump(a):
         print("\t".join(["S", r["id"], r["project"], r["account"], r["kind"],
                          store.clean(r["title"]), r["cwd"], st["status"],
                          f"{st['ts']:.2f}",
-                         "1" if seen != "working" and track.limit(text) else "0"]))
+                         "1" if seen != "working" and track.limit(text) else "0",
+                         track.agent_in(r, p) or ""]))  # agent typed into a terminal
     if up:  # viewers whose ssh connection died
         fmt = "#{session_name}\t#{session_attached}\t#{session_created}"
         for line in mux.tmux("list-sessions", "-F", fmt).splitlines():
