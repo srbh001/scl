@@ -10,7 +10,7 @@ import time
 
 import threading
 
-from . import mux, remote, store, theme, track
+from . import mux, navigation, popup, remote, store, theme, track
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 HELP = """\
@@ -42,6 +42,11 @@ Several at once
   d D x m     apply to all selected
   esc         stop selecting
 View
+  f           find a chat across all machines
+  :           search commands
+  !           activity / project view
+  ]           next chat needing attention
+  b  B        back / forward through chats
   /           filter, esc clears
   p  P        cycle projects / type one
   H           closed chats, enter resumes
@@ -51,6 +56,10 @@ From anywhere: {lead} then
   w           panel <-> chat
   j k         next / previous chat
   n t r       new chat / terminal / remote
+  p           find a chat
+  space       command palette
+  ]           next chat needing attention
+  b  B        back / forward through chats
   c           agent in this terminal
   a           switch account
   F           full mode: the chat fills the
@@ -95,6 +104,8 @@ class Sidebar:
         self.focused = False
         self.filter = ""
         self.history = False
+        self.activity = store.state("activity_view") == "1"
+        self.navigation = navigation.History()
         self.mode = "list"  # list | input | menu | confirm | help
         self.msg, self.msg_until = "", 0
         self.prompt, self.buf, self.on_done, self.live = "", "", None, False
@@ -133,6 +144,8 @@ class Sidebar:
         for p in self.plist:
             if p["pane"] == slot and p["id"]:
                 self.current, self.focused = p["id"], p["active"]
+        if self.current and self.focused:
+            self.navigation.visit(self.current)
         live = []
         for r in self.rows:
             if r["state"] != "open":
@@ -325,7 +338,8 @@ class Sidebar:
             if f and f not in f"{r['title']} {r['cwd']} {r['project']} {r['host']}".lower():
                 continue
             view.append(r)
-        view.sort(key=lambda r: (r["project"].lower(), r["state"] != "open",
+        view.sort(key=lambda r: ((self.activity_group(r)[0] if self.activity else 0),
+                                 r["project"].lower(), r["state"] != "open",
                                  int(r["created"] or 0) if r["state"] == "open"
                                  else -int(r["updated"] or 0)))
         self.view = view
@@ -346,6 +360,121 @@ class Sidebar:
                        and (self.history or r["state"] == "open")}, key=str.lower)
 
     # -- actions ------------------------------------------------------------
+    def display_status(self, row):
+        if row["state"] != "open":
+            return "closed"
+        if row["kind"] == "remote" and row["host"] in self.rerr:
+            return "offline"
+        return self.status.get(row["id"], "idle")
+
+    def activity_group(self, row):
+        status = self.display_status(row)
+        return {"waiting": (0, "Needs you", "yellow"), "limit": (0, "Needs you", "yellow"),
+                "done": (1, "Finished · unread", "green"), "working": (2, "Working", "cyan"),
+                "offline": (4, "Offline · cached", "red"),
+                "closed": (5, "Closed", "soft")}.get(status, (3, "Idle", "soft"))
+
+    def toggle_activity(self):
+        self.activity = not self.activity
+        store.set_state("activity_view", "1" if self.activity else "0")
+        self.rebuild()
+        self.say("activity: needs you → finished → working" if self.activity else "grouped by project")
+
+    def jump(self, id_):
+        self.rows = store.load()
+        row = next((r for r in self.rows if r["id"] == id_ and r["state"] == "open"), None)
+        if not row:
+            return self.say("that chat is no longer open")
+        if self.project and row["project"] != self.project:
+            self.project = None
+        self.filter, self.vanchor, self.sel = "", None, id_
+        self.rebuild()
+        self.open(True)
+
+    def navigate(self, direction):
+        self.rows = store.load()
+        available = {r["id"] for r in self.rows if r["state"] == "open"}
+        id_ = self.navigation.step(direction, available)
+        if id_:
+            self.jump(id_)
+        else:
+            self.say("no earlier chat" if direction < 0 else "no later chat")
+
+    def next_attention(self):
+        # Global, even when the list is filtered to a project. Only opening
+        # the target acknowledges a completion; browsing the picker does not.
+        self.poll()
+        rows = [r for r in self.rows if self.display_status(r) in ("waiting", "limit", "done")]
+        rows.sort(key=lambda r: (self.activity_group(r)[0], r["project"].casefold(), r["created"]))
+        ids = [r["id"] for r in rows]
+        if not ids:
+            return self.say("all caught up — nothing needs you")
+        index = (ids.index(self.current) + 1) % len(ids) if self.current in ids else 0
+        self.jump(ids[index])
+
+    def search(self, title, items, chosen):
+        result = self.popup("search", title, min(19, max(7, 3 + 2 * len(items))), 86,
+                            items=json.dumps(items))
+        if result is None:
+            try:
+                answer = popup.Search(self.scr, title, popup.HINTS["search"], False).run(items)
+                result = (answer is not None, answer)
+            finally:
+                self.scr.bkgd(" ", theme.c("fg"))
+                self.scr.clearok(True)
+                self.last_poll = 0
+        if result[0] and any(item["id"] == result[1] for item in items):
+            chosen(result[1])
+
+    def switcher(self):
+        self.poll()
+        recent = {id_: i for i, id_ in enumerate(self.navigation.recent())}
+        rows = [r for r in self.rows if r["state"] == "open"]
+        rows.sort(key=lambda r: (recent.get(r["id"], len(recent)), r["project"].casefold(), r["title"].casefold()))
+        items = []
+        for row in rows:
+            status = self.display_status(row)
+            detail = " · ".join(x for x in (
+                "current" if row["id"] == self.current else "recent" if row["id"] in recent else "",
+                navigation.STATUS[status], row["project"] or "this machine", row["account"], row["cwd"]) if x)
+            items.append({"id": row["id"], "label": row["title"], "detail": detail, "status": status,
+                          "keywords": f"{row['id']} {row['host']} {row['kind']} {self.rfg.get(row['id'], '')} "
+                                      f"{self.ragents.get(row['host'], {}).get(row['account'], '')}"})
+        self.search("Go to chat · all machines", items, self.jump)
+
+    def command_palette(self):
+        actions = [
+            ("find", "Go to chat", "f · search every machine, recent chats first", self.switcher),
+            ("activity", "Show projects" if self.activity else "Show activity overview", "! · needs you, finished, working", self.toggle_activity),
+            ("attention", "Next chat needing attention", "] · questions, limits, unread completions", self.next_attention),
+            ("back", "Go back", "b · previous visited chat", lambda: self.navigate(-1)),
+            ("forward", "Go forward", "B · return through visited chats", lambda: self.navigate(1)),
+            ("new", "New agent chat", "n · choose harness / account, then flags", lambda: self.key_list("n")),
+            ("folder", "New chat in a folder", "N · choose a directory", lambda: self.key_list("N")),
+            ("remote", "New chat on a remote machine", "R · choose a host", lambda: self.key_list("R")),
+            ("terminal", "New terminal here", "t · shell in this project", lambda: self.key_list("t")),
+            ("terminal_anywhere", "New terminal anywhere", "T · local folder or remote machine", self.terminal),
+            ("history", "Hide closed chats" if self.history else "Show closed chats", "H · resume a previous conversation", lambda: self.key_list("H")),
+            ("all", "Show all projects", "clear project and text filters", self.show_all),
+            ("refresh", "Refresh remote statuses", "request a background sync", self.refresh_remotes),
+            ("zoom", "Toggle full screen chat", f"{self.cfg['leader']} F · zoom / restore", lambda: mux.tmux("resize-pane", "-Z", "-t", f"{self.win}.{{right}}")),
+            ("help", "Keyboard shortcuts", "? · all keys", self.show_help),
+        ]
+        if self.row():
+            actions.append(("rename", "Rename selected chat", "r · change its title", lambda: self.key_list("r")))
+        callbacks = {id_: callback for id_, _, _, callback in actions}
+        self.search("Commands", [{"id": id_, "label": label, "detail": detail}
+                                 for id_, label, detail, _ in actions], lambda id_: callbacks[id_]())
+
+    def show_all(self):
+        self.project, self.filter = None, ""
+        self.rebuild()
+
+    def refresh_remotes(self):
+        self.sync_wake.set()
+        self.last_poll = 0
+        self.say("refreshing remote statuses…")
+
     def move(self, d):
         ids = [r["id"] for r in self.view]
         if ids:
@@ -365,9 +494,13 @@ class Sidebar:
             mux.spawn(r)
             self.plist = None
         mux.show(r["id"], self.win, self.pane, focus, self.plist)
+        # A swap changes where both panes live. A second navigation key can
+        # arrive before the next poll, so never reuse the pre-swap layout.
+        self.plist = None
         # draw at once; the full refresh follows on the next idle tick
         self.current, self.focused, self.last_poll = r["id"], focus, 0
         if focus:
+            self.navigation.visit(r["id"])
             st = self.acknowledge(r)
             if self.status.get(r["id"]) != "limit":
                 self.status[r["id"]] = st["status"]
@@ -388,12 +521,24 @@ class Sidebar:
         fancy = self.tmux_version >= 3.3   # can turn off tmux's own square frame
         w = max(20, min(width, int(cw) - 4))
         h = max(3, min(rows + (2 if fancy else 4), int(ch) - 2))
+        # Lists can be larger than a shell's per-argument limit. Keep them
+        # in the private SCL directory rather than passing them on argv.
+        items_file = store.HOME / f".popup-items-{os.getpid()}"
+        if "items" in kw:
+            items_file.write_text(kw.pop("items"))
+            kw["items-file"] = str(items_file)
         cmd = shlex.join(["env", f"SCL_HOME={store.HOME}", f"SCL_SSH={remote.SSH}",
                           mux.SCL_BIN, "_popup", f"--kind={kind}", f"--title={title}",
                           f"--border={'1' if fancy else '0'}", f"--out={out}",
                           *[f"--{k}={v}" for k, v in kw.items()]])
-        mux.tmux("display-popup", "-E", "-c", client, "-w", str(w), "-h", str(h),
-                 *(["-B"] if fancy else []), cmd)
+        try:
+            mux.tmux("display-popup", "-E", "-c", client, "-w", str(w), "-h", str(h),
+                     *(["-B"] if fancy else []), cmd)
+        finally:
+            try:
+                items_file.unlink()
+            except FileNotFoundError:
+                pass
         # display-popup -E waits for the child to exit. If it failed to start
         # or was closed externally, there is no answer file to wait for.
         self.scr.clearok(True)
@@ -824,7 +969,17 @@ class Sidebar:
     def key_list(self, k):
         r = self.row()
         accs = list(store.accounts())
-        if k in ("j", curses.KEY_DOWN):
+        if k in ("f", "\x06"):
+            self.switcher()
+        elif k == ":":
+            self.command_palette()
+        elif k == "!":
+            self.toggle_activity()
+        elif k == "]":
+            self.next_attention()
+        elif k in ("b", "B"):
+            self.navigate(-1 if k == "b" else 1)
+        elif k in ("j", curses.KEY_DOWN):
             self.move(1)
         elif k in ("k", curses.KEY_UP):
             self.move(-1)
@@ -956,11 +1111,12 @@ class Sidebar:
         T = theme.c
         if r["state"] != "open":
             return "·", T("faint", bg)
-        s = self.status.get(r["id"], "idle")
+        s = self.display_status(r)
         return {"working": (SPIN[self.tick % len(SPIN)], T("cyan", bg)),
                 "done": ("●", T("green", bg) | curses.A_BOLD),
                 "waiting": ("●", T("yellow", bg) | curses.A_BOLD),
-                "limit": ("!", T("red", bg) | curses.A_BOLD)}.get(s, ("○", T("faint", bg)))
+                "limit": ("!", T("red", bg) | curses.A_BOLD),
+                "offline": ("×", T("red", bg))}.get(s, ("○", T("faint", bg)))
 
     def hints(self, y, pairs):
         x = 1
@@ -973,17 +1129,19 @@ class Sidebar:
         scr.erase()
         h, w = scr.getmaxyx()
         self.put(0, 1, "scl", T("blue") | B)
-        self.put(0, 5, (self.project or "all projects")[:w - 14], T("fg") | B)
+        title = ("activity" if self.activity else self.project or "all projects")
+        self.put(0, 5, title[:max(0, w - len(self.account) - 7)], T("fg") | B)
         self.put(0, max(6, w - len(self.account) - 1), self.account, T("soft"))
         n = {}
         for r in self.view:
             if r["state"] == "open":
-                s = self.status.get(r["id"], "idle")
+                s = self.display_status(r)
                 n[s] = n.get(s, 0) + 1
         x = self.put(1, 1, f"{sum(n.values())} open", T("soft"))
-        for word, colour in (("done", "green"), ("waiting", "yellow")):
+        for word, symbol, colour in (("working", "◌", "cyan"), ("waiting", "?", "yellow"),
+                                     ("done", "●", "green")):
             k = n.get(word, 0)
-            x = self.put(1, x + 2, f"● {k}", T(colour) | (B if k else 0))
+            x = self.put(1, x + 2, f"{symbol} {k}", T(colour) | (B if k else 0))
         if n.get("limit"):
             self.put(1, x + 2, f"! {n['limit']}", T("red") | B)
         self.put(2, 0, "─" * w, T("faint"))
@@ -995,29 +1153,35 @@ class Sidebar:
             return
         top, room = 3, max(1, h - 6)
         self.hit = {}
-        lines, i, last = [], 0, None  # project headings between the chats
+        lines, i, last = [], 0, None
         for r in self.view:
-            if not self.project and r["project"] != last:
-                last = r["project"]
-                lines.append(last)
+            _, group, colour = self.activity_group(r) if self.activity else (0, r["project"], "blue")
+            if (self.activity or not self.project) and group != last:
+                last = group
+                heading = {"heading": group, "colour": colour, "count": 0}
+                if not self.activity and r["kind"] == "remote" and r["host"] in self.rerr:
+                    heading["heading"] += " · offline"
+                lines.append(heading)
+            if self.activity or not self.project:
+                heading["count"] += 1
             if r["id"] == self.sel:
                 i = len(lines)
             lines += [(r, 0), (r, 1)]  # title line, detail line
         start = max(0, min(i - room // 2, len(lines) - room))
         words = {"working": ("working", "cyan"), "done": ("finished", "green"),
-                 "waiting": ("asking you", "yellow"), "limit": ("limit reached", "red")}
+                 "waiting": ("needs you", "yellow"), "limit": ("limit reached", "red"),
+                 "offline": ("offline", "red")}
         picked = {r["id"] for r in self.chosen()} if self.vanchor else set()
         for y, item in enumerate(lines[start:start + room]):
-            if isinstance(item, str):
-                x = self.put(top + y, 1, "▾ " + item[:w - 4], T("blue") | B)
-                if ":" in item and item.partition(":")[0] in self.rerr:
-                    self.put(top + y, min(w - 8, x + 1), "offline", T("red"))
+            if isinstance(item, dict):
+                label = f"▾ {item['heading']}  {item['count']}"
+                self.put(top + y, 1, label[:max(0, w - 2)], T(item["colour"]) | B)
                 continue
             r, part = item
             bg = "sel" if r["id"] == self.sel or r["id"] in picked else ""
             self.hit[top + y] = r["id"]
             closed = r["state"] != "open"
-            st = "closed" if closed else self.status.get(r["id"], "idle")
+            st = self.display_status(r)
             self.put(top + y, 0, " " * w, T("fg", bg))
             if r["id"] in picked:
                 self.put(top + y, 0, "┃", T("cyan", bg) | B)
@@ -1038,8 +1202,9 @@ class Sidebar:
                 (self.fg.get(r["id"]) or "terminal") if r["kind"] == "shell" else "ssh")
             folder = os.path.basename(r["cwd"].rstrip("/"))
             word, colour = words.get(st, ("closed" if closed else "", "soft"))
-            bits = [(who, "soft"), (age(when), "soft"), (word, colour),
-                    (folder if folder != r["project"].rpartition(":")[2] else "", "soft"),
+            bits = [(word, colour), (r["project"] if self.activity else "", "blue"),
+                    (who, "soft"), (age(when), "soft"),
+                    (folder if not self.activity and folder != r["project"].rpartition(":")[2] else "", "soft"),
                     (self.flag_text(r.get("flags", "")), "cyan")]
             x = 4
             for text, colour in bits:
@@ -1085,8 +1250,8 @@ class Sidebar:
                 if self.history:
                     self.put(h - 2, x, "closed chats shown", T("blue"))
             else:
-                self.hints(h - 2, [("n", "new"), ("N", "folder"), ("R", "remote")])
-            self.hints(h - 1, [("?", "help"), (f"{self.cfg['leader']} w", "switch")])
+                self.hints(h - 2, [("n", "new"), ("]", "needs you"), ("?", "help")])
+            self.hints(h - 1, [("f", "find"), (":", "commands"), ("!", "view")])
         scr.refresh()
 
     def loop(self):

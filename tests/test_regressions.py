@@ -1,6 +1,7 @@
 """Remote selection, polling, and popup regressions (standard library only)."""
 import argparse
 import contextlib
+import curses
 import io
 import json
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scl import agy, cli, mux, popup, remote, sidebar, store, track
+from scl import agy, cli, mux, navigation, popup, remote, sidebar, store, track
 
 
 class IsolatedStore(unittest.TestCase):
@@ -30,7 +31,7 @@ class IsolatedStore(unittest.TestCase):
         store.ACCOUNTS.write_text("local\t/tmp/claude\tclaude\nlocal-code\t/tmp/codex\tcodex\n")
         store.PRESETS.write_text("plan\tclaude\t--permission-mode plan\nfast\tcodex\t--model test-codex\n")
         self.s = sidebar.Sidebar.__new__(sidebar.Sidebar)
-        self.s.cfg = {"ask_flags": "off", "auto_update": "off"}
+        self.s.cfg = {"ask_flags": "off", "auto_update": "off", "leader": "C-w"}
         self.s.rerr, self.s.raccts, self.s.ragents = {}, {}, {}
         self.s.rts, self.s.rlimit, self.s.rfg = {}, set(), {}
         self.s.sync_wake = threading.Event()
@@ -41,11 +42,106 @@ class IsolatedStore(unittest.TestCase):
         self.s.win, self.s.pane, self.s.ui = "@1", "%1", "ui-test"
         self.s.project, self.s.sel, self.s.current, self.s.vanchor = None, None, None, None
         self.s.filter, self.s.history = "", False
+        self.s.activity = False
+        self.s.navigation = navigation.History()
         self.s.cwd = self.tmp.name
         self.s.scr = Mock()
         self.s.tmux_version = 3.3
         self.s.raccts["box"] = ["remote-claude", "work"]
         self.s.ragents["box"] = {"remote-claude": "claude", "work": "codex"}
+
+    def test_search_cancel_preserves_filters_and_unread_completion(self):
+        row = store.add(kind="remote", host="box", account="work", project="box:other", title="Fix search")
+        store.set_status(row["id"], "done", "remote", ts=100)
+        self.s.rows, self.s.status = store.load(), {row["id"]: "done"}
+        self.s.project, self.s.filter = "local", "unrelated"
+        with patch.object(self.s, "poll"), patch.object(self.s, "popup", return_value=(False, "")) as show, \
+                patch.object(self.s, "jump") as jump:
+            self.s.switcher()
+        items = json.loads(show.call_args.kwargs["items"])
+        self.assertEqual(navigation.search(items, "BOX codex")[0]["id"], row["id"])
+        jump.assert_not_called()
+        self.assertEqual((self.s.project, self.s.filter), ("local", "unrelated"))
+        self.assertEqual(store.get_status(row["id"])["status"], "done")
+        self.assertIsNone(store.pending_seen(row["id"]))
+
+    def test_search_accept_opens_across_projects_and_acknowledges_only_target(self):
+        rows = [store.add(kind="remote", host="box", project="box:other", title=title)
+                for title in ("first", "target")]
+        for row in rows:
+            store.set_status(row["id"], "done", "remote", ts=100)
+        self.s.rows = store.load()
+        self.s.status = {r["id"]: "done" for r in rows}
+        self.s.project, self.s.filter = "local", "unrelated"
+        with patch.object(self.s, "poll"), patch.object(self.s, "popup", return_value=(True, rows[1]["id"])), \
+                patch.object(mux, "show") as show, patch.object(mux, "pane_of", return_value="%5"):
+            self.s.switcher()
+        self.assertEqual(self.s.current, rows[1]["id"])
+        self.assertEqual((self.s.project, self.s.filter), (None, ""))
+        show.assert_called_once()
+        self.assertEqual(store.get_status(rows[0]["id"])["status"], "done")
+        self.assertEqual(store.get_status(rows[1]["id"])["status"], "idle")
+        self.assertEqual(store.pending_seen(rows[1]["id"]), 100)
+
+    def test_switcher_recent_first_and_excludes_closed_hidden_chats(self):
+        a = store.add(title="Alpha", kind="shell")
+        b = store.add(title="Zulu", kind="shell")
+        store.add(title="Closed", state="closed")
+        store.add(title="Hidden", state="hidden")
+        self.s.rows = store.load()
+        self.s.navigation.visit(b["id"])
+        with patch.object(self.s, "poll"), patch.object(self.s, "search") as search:
+            self.s.switcher()
+        self.assertEqual([r["id"] for r in search.call_args.args[1]], [b["id"], a["id"]])
+
+    def test_attention_orders_questions_before_done_and_skips_offline(self):
+        done = store.add(title="done", project="a")
+        waiting = store.add(title="question", project="z")
+        offline = store.add(kind="remote", host="offline", title="stale")
+        closed = store.add(state="closed", title="closed")
+        self.s.rows = store.load()
+        self.s.status = {done["id"]: "done", waiting["id"]: "waiting",
+                         offline["id"]: "waiting", closed["id"]: "done"}
+        self.s.rerr["offline"] = "unreachable"
+        with patch.object(self.s, "poll"), patch.object(self.s, "jump") as jump:
+            self.s.next_attention()
+            jump.assert_called_with(waiting["id"])
+            self.s.current = waiting["id"]
+            self.s.next_attention()
+            jump.assert_called_with(done["id"])
+
+    def test_activity_groups_sort_status_before_project_and_persist_preference(self):
+        rows = [store.add(title=title, project=project) for title, project in
+                (("idle", "a"), ("working", "b"), ("done", "c"), ("waiting", "z"))]
+        self.s.rows = store.load()
+        self.s.status = {r["id"]: r["title"] for r in rows}
+        self.s.toggle_activity()
+        self.assertEqual([r["title"] for r in self.s.view], ["waiting", "done", "working", "idle"])
+        self.assertEqual(store.state("activity_view"), "1")
+        self.s.toggle_activity()
+        self.assertEqual([r["title"] for r in self.s.view], ["idle", "working", "done", "waiting"])
+
+    def test_back_forward_open_chats_without_destroying_forward_history(self):
+        rows = [store.add(kind="shell", title=str(i)) for i in range(3)]
+        self.s.plist = [{"pane": "%5", "id": rows[0]["id"]}]
+        with patch.object(mux, "show") as show:
+            for row in rows:
+                self.s.jump(row["id"])
+            self.assertIsNone(show.call_args.args[-1], "rapid switches reused the pre-swap pane layout")
+            self.s.navigate(-1)
+            self.assertEqual(self.s.current, rows[1]["id"])
+            self.s.navigate(1)
+            self.assertEqual(self.s.current, rows[2]["id"])
+            store.update(rows[1]["id"], state="closed")
+            self.s.navigate(-1)
+            self.assertEqual(self.s.current, rows[0]["id"])
+
+    def test_palette_new_still_asks_for_harness_before_launch(self):
+        with patch.object(self.s, "popup", return_value=(True, "new")), \
+                patch.object(self.s, "pick") as pick, patch.object(mux, "spawn") as spawn:
+            self.s.command_palette()
+        self.assertIn("Agent / account", pick.call_args.args[0])
+        spawn.assert_not_called()
 
     def choose_codex(self, title, items, callback, *args, **kwargs):
         self.assertIn("Agent / account", title)
@@ -701,6 +797,44 @@ class IsolatedStore(unittest.TestCase):
             self.s.sync("box")
         self.assertEqual(store.get_status(row["id"])["status"], "idle")
         self.assertIsNone(store.pending_seen(row["id"]))
+
+
+class Navigation(unittest.TestCase):
+    def test_search_matches_words_across_metadata_and_prefers_title(self):
+        items = [{"id": "1", "label": "Other", "detail": "café box Codex"},
+                 {"id": "2", "label": "CAFÉ fix", "keywords": "box codex"}]
+        self.assertEqual([r["id"] for r in navigation.search(items, "café BOX")], ["2", "1"])
+        self.assertEqual(navigation.search(items, "missing"), [])
+
+    def test_history_skips_deleted_visits_and_branches_after_back(self):
+        history = navigation.History()
+        for id_ in ("a", "b", "c"):
+            history.visit(id_)
+        self.assertEqual(history.step(-1, {"a", "c"}), "a")
+        self.assertEqual(history.step(1, {"a", "c"}), "c")
+        self.assertEqual(history.step(-1, {"a", "c"}), "a")
+        history.visit("d")
+        self.assertIsNone(history.step(1, {"a", "b", "c", "d"}))
+        self.assertEqual(history.recent(), ["d", "a"])
+
+    def picker(self, keys, items, size=(16, 80)):
+        scr = Mock()
+        scr.getmaxyx.return_value = size
+        scr.get_wch.side_effect = keys
+        with patch.object(popup.theme, "c", return_value=0):
+            return popup.Search(scr, "Find", "", True).run(items)
+
+    def test_picker_letters_and_digits_search_instead_of_triggering_actions(self):
+        items = [{"id": "a", "label": "Alpha"}, {"id": "b", "label": "job 2"}]
+        self.assertEqual(self.picker(["j", "2", "\x7f", "o", "b", " ", "2", "\n"], items), "b")
+
+    def test_picker_no_matches_enter_does_nothing_and_escape_cancels(self):
+        self.assertIsNone(self.picker(["z", "\n", "\x1b"], [{"id": "a", "label": "Alpha"}]))
+        self.assertIsNone(self.picker(["\n", "\x1b"], []))
+
+    def test_picker_arrows_and_ctrl_u_work_on_narrow_screen(self):
+        items = [{"id": "a", "label": "Alpha"}, {"id": "b", "label": "Beta"}]
+        self.assertEqual(self.picker(["x", "\x15", curses.KEY_DOWN, "\n"], items, (9, 24)), "b")
 
 
 class ForegroundCache(unittest.TestCase):

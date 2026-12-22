@@ -7,8 +7,9 @@ import curses
 import json
 import locale
 import os
+from pathlib import Path
 
-from . import remote, store, theme
+from . import navigation, remote, store, theme
 
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACK = (curses.KEY_BACKSPACE, "\x7f", "\b")
@@ -184,6 +185,52 @@ class Menu(Box):
                 return items[pick]
 
 
+class Search(Box):
+    """Type to find a chat or action; only Enter commits a selection."""
+    def run(self, items):
+        query, index = "", 0
+        while True:
+            found = navigation.search(items, query)
+            index = max(0, min(index, len(found) - 1))
+            y, x, h, w = self.frame()
+            self.put(y, x, "❯ " + (query + "▏")[-max(1, w - 3):], theme.c("cyan", "float"))
+            self.put(y + 1, x, f"{len(found)} matches" if query else "Type a name, machine, folder or action",
+                     theme.c("soft", "float"))
+            room = max(1, (h - 3) // 2)
+            start = max(0, min(index - room // 2, len(found) - room))
+            for n, item in enumerate(found[start:start + room]):
+                line, bg = y + 3 + n * 2, "fsel" if start + n == index else "float"
+                for offset in (0, 1):
+                    self.put(line + offset, x - 1, " " * (w + 2), theme.c("fg", bg))
+                status = item.get("status", "")
+                glyph = {"working": "◌", "waiting": "?", "done": "●", "limit": "!",
+                         "offline": "!", "idle": "○"}.get(status, "›")
+                self.put(line, x, glyph, theme.c(navigation.COLOUR.get(status, "blue"), bg))
+                self.put(line, x + 2, item["label"][:max(0, w - 2)],
+                         theme.c("fg", bg) | (curses.A_BOLD if start + n == index else 0))
+                self.put(line + 1, x + 2, item.get("detail", "")[:max(0, w - 2)], theme.c("soft", bg))
+            if not found:
+                self.put(y + 3, x + 2, "No matches — try fewer words", theme.c("soft", "float"))
+            self.scr.refresh()
+            key = self.key()
+            if key == "\x1b":
+                return None
+            if key in ENTER and found:
+                return found[index]["id"]
+            if key in (curses.KEY_DOWN, "\x0e") and found:
+                index = (index + 1) % len(found)
+            elif key in (curses.KEY_UP, "\x10") and found:
+                index = (index - 1) % len(found)
+            elif key in BACK:
+                query, index = query[:-1], 0
+            elif key == "\x15":
+                query, index = "", 0
+            elif key == "\x17":
+                query, index = query.rstrip().rpartition(" ")[0], 0
+            elif isinstance(key, str) and key.isprintable():
+                query, index = query + key, 0
+
+
 class Confirm(Box):
     def run(self, message):
         while True:
@@ -322,6 +369,7 @@ class Folder(Box):
 
 
 HINTS = {"input": "enter ok · esc cancel", "menu": "↑↓ · enter pick · esc cancel",
+         "search": "type to search · ↑↓ choose · enter open · esc cancel",
          "multi": "space tick several · enter start · esc cancel",
          "confirm": "y yes · n no", "text": "any key closes",
          "folder": "type to filter · enter open/choose · ⌫ up · esc cancel"}
@@ -337,11 +385,15 @@ def run(a):
         curses.curs_set(0)
         theme.setup()
         args = (scr, a.title, a.hint or HINTS[a.kind], a.border == "1")
+        items = (json.loads(Path(a.items_file).read_text() if a.items_file else a.items)
+                 if a.kind in ("menu", "multi", "search") else [])
         if a.kind == "input":
             result = Input(*args).run(a.initial)
         elif a.kind in ("menu", "multi"):
-            result = Menu(*args).run(json.loads(a.items), int(a.initial or 0),
+            result = Menu(*args).run(items, int(a.initial or 0),
                                      a.kind == "multi")
+        elif a.kind == "search":
+            result = Search(*args).run(items)
         elif a.kind == "confirm":
             result = Confirm(*args).run(a.initial)
         elif a.kind == "text":

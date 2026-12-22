@@ -113,6 +113,11 @@ bind-key k send-keys -t "{{left}}" C-p
 bind-key Down send-keys -t "{{left}}" C-n
 bind-key Up send-keys -t "{{left}}" C-p
 bind-key n select-pane -t "{{left}}" \\; send-keys -t "{{left}}" n
+bind-key p select-pane -t "{{left}}" \\; send-keys -t "{{left}}" f
+bind-key Space select-pane -t "{{left}}" \\; send-keys -t "{{left}}" ":"
+bind-key ] select-pane -t "{{left}}" \\; send-keys -t "{{left}}" ]
+bind-key b select-pane -t "{{left}}" \\; send-keys -t "{{left}}" b
+bind-key B select-pane -t "{{left}}" \\; send-keys -t "{{left}}" B
 bind-key t send-keys -t "{{left}}" t
 bind-key r select-pane -t "{{left}}" \\; send-keys -t "{{left}}" R
 # in a terminal tab: start a tracked Claude chat right here

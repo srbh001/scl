@@ -796,6 +796,7 @@ def main(argv=None):
     s = sub.add_parser("_popup")
     for x in ("kind", "title", "hint", "initial", "items", "host", "border", "out"):
         s.add_argument("--" + x, default="")
+    s.add_argument("--items-file", default="")
     s.set_defaults(fn=cmd_popup)
     s = sub.add_parser("dump")
     s.set_defaults(fn=cmd_dump)

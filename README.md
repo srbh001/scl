@@ -44,6 +44,33 @@ From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
 in the terminal you are in, `a` switch account, `F` full mode (the chat
 fills the window; `F` again brings the panel back), `[` scroll, `q` quit, `backspace` send a real `C-w`.
 
+### Find chats and get around
+
+| In the panel | From inside a chat | Action |
+| --- | --- | --- |
+| `f` | `C-w p` | Find an open chat across all machines |
+| `:` | `C-w Space` | Search commands |
+| `!` | Command palette → activity | Toggle activity / project grouping |
+| `]` | `C-w ]` | Open the next chat needing attention |
+| `b` / `B` | `C-w b` / `C-w B` | Back / forward through visited chats |
+
+The chat finder searches titles, machines, directories, accounts and harnesses.
+Recent chats appear first before you type; matching titles rank above matching
+metadata. Type words in any order, use arrows to choose, Enter to open, and
+Escape to cancel. Browsing results does not mark completions as visited. The
+finder and next-attention shortcut also reach chats outside your project filter.
+
+Activity view groups chats into **Needs you**, **Finished · unread**, **Working**,
+**Idle**, and **Offline · cached** (plus closed chats when `H` is enabled).
+It remembers your grouping preference. `]` prioritizes questions and usage
+limits, then unread completions; offline chats are skipped. Back/forward history
+lasts for the current panel session and skips closed or hidden chats.
+
+The command palette exposes navigation, new chats and terminals, project filters,
+remote refresh, full-screen mode and help. Creating a chat through it still asks
+for the harness/account and flags. These navigation patterns are inspired by
+[Rex's Go to Anything, command palette and activity actions](https://www.superlogical.com/rex/docs/reference/mac-actions).
+
 A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
 directory, which is how a new project appears.
