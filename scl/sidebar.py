@@ -1359,6 +1359,7 @@ def run(project, account, open_id):
 
     def go(scr):
         curses.curs_set(0)
+        render.setup(scr)
         curses.mouseinterval(0)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
         theme.setup()

@@ -3,6 +3,15 @@ import curses
 import unicodedata
 
 
+def setup(screen):
+    # Finish each repaint even while a wheel burst is queued. Otherwise
+    # ncurses can postpone output after Frame has cached the new layout.
+    curses.typeahead(-1)
+    screen.scrollok(False)
+    screen.idlok(False)
+    screen.leaveok(False)
+
+
 def cells(text):
     for char in str(text):
         category = unicodedata.category(char)
@@ -61,18 +70,27 @@ class Frame:
     def flush(self):
         state = (self.w, self.h, self.rows)
         old = self.previous[2] if self.previous and self.previous[:2] == state[:2] else None
-        changed = False
+        changed, failed = False, False
         for y, row in enumerate(self.rows):
             if old is not None and old[y] == row:
                 continue
             changed = True
-            self.screen.move(y, 0)
-            self.screen.clrtoeol()
-            for x, text, attr in row:
-                try:
-                    self.screen.addstr(y, x, text, attr)
-                except curses.error:
-                    pass  # curses reports an error after filling bottom-right
+            try:
+                self.screen.move(y, 0)
+                self.screen.clrtoeol()
+                for x, text, attr in row:
+                    # Inserting at the bottom-right fills the final cell
+                    # without advancing/wrapping the cursor off the screen.
+                    if y == self.h - 1 and x + width(text) == self.w:
+                        self.screen.insstr(y, x, text, attr)
+                    else:
+                        self.screen.addstr(y, x, text, attr)
+            except curses.error:
+                failed = True  # e.g. resized mid-frame: retry, don't cache it
         if changed:
-            self.screen.refresh()
-        self.previous = state
+            try:
+                self.screen.move(0, 0)
+                self.screen.refresh()
+            except curses.error:
+                failed = True
+        self.previous = None if failed else state

@@ -11,6 +11,7 @@ class Screen:
         self.h, self.w = h, w
         self.grid = [[(' ', 0) for _ in range(w)] for _ in range(h)]
         self.writes, self.refreshes = [], 0
+        self.corner_writes = 0
 
     def getmaxyx(self):
         return self.h, self.w
@@ -22,6 +23,15 @@ class Screen:
         self.grid[self.y][self.x:] = [(' ', 0)] * (self.w - self.x)
 
     def addstr(self, y, x, text, attr):
+        if y == self.h - 1 and x + render.width(text) == self.w:
+            self.corner_writes += 1
+            raise curses.error('cursor would wrap past the bottom-right cell')
+        self._write(y, x, text, attr)
+
+    def insstr(self, y, x, text, attr):
+        self._write(y, x, text, attr)
+
+    def _write(self, y, x, text, attr):
         assert 0 <= y < self.h and 0 <= x < self.w
         assert x + render.width(text) <= self.w, (x, text, self.w)
         self.writes.append((y, x, text, attr))
@@ -35,6 +45,7 @@ class Screen:
 
     def refresh(self):
         self.refreshes += 1
+        self.refreshed_cursor = (self.y, self.x)
 
     def text(self):
         return '\n'.join(''.join(c for c, _ in row) for row in self.grid)
@@ -69,6 +80,31 @@ def fixture(h=36, w=34):
 
 
 class Rendering(unittest.TestCase):
+    def test_bottom_right_does_not_wrap_and_cursor_is_parked_before_refresh(self):
+        scr = Screen(4, 12)
+        frame = render.Frame(scr)
+        frame.begin()
+        frame.put(3, 0, 'status line!')
+        frame.put(3, 11, '╯')
+        frame.flush()
+        self.assertEqual(scr.text().splitlines()[-1], 'status line╯')
+        self.assertEqual(scr.corner_writes, 0)
+        self.assertEqual(scr.refreshed_cursor, (0, 0))
+
+    def test_failed_frame_is_repainted_even_when_content_is_unchanged(self):
+        scr = Screen(4, 20)
+        frame = render.Frame(scr)
+        frame.begin()
+        frame.put(0, 0, 'header')
+        with patch.object(scr, 'addstr', side_effect=curses.error('resize')):
+            frame.flush()
+        self.assertIsNone(frame.previous)
+        frame.begin()
+        frame.put(0, 0, 'header')
+        frame.flush()
+        self.assertTrue(scr.text().startswith('header'))
+        self.assertIsNotNone(frame.previous)
+
     def test_machine_tree_sorts_hosts_and_folders_and_keeps_colon_names(self):
         s = fixture(50, 50)
         specs = [('remote', 'z-box', 'z-box:alpha'),

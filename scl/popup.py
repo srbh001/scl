@@ -407,6 +407,7 @@ def run(a):
     def go(scr):
         nonlocal result
         curses.curs_set(0)
+        render.setup(scr)
         theme.setup()
         args = (scr, a.title, a.hint or HINTS[a.kind], a.border == "1")
         items = (json.loads(Path(a.items_file).read_text() if a.items_file else a.items)
