@@ -431,7 +431,11 @@ def hooked(id_, on=None):
     if on is None:
         return f.exists()
     try:
-        f.touch() if on else f.unlink()
+        if on:
+            STATUS.mkdir(parents=True, exist_ok=True)
+            f.touch()
+        else:
+            f.unlink()
     except OSError:
         pass
 

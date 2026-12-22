@@ -572,6 +572,137 @@ class IsolatedStore(unittest.TestCase):
         self.assertEqual(store.pending_seen(row["id"]), 100.123456)
 
 
+    # -- status races and false completions --------------------------------
+    def early_report(self, row, verb, pane="%9"):
+        """tmux stand-in: the agent reports "working" before `verb` returns."""
+        def tmux(*args, check=False):
+            if args and args[0] == verb:
+                store.hooked(row["id"], True)
+                store.set_status(row["id"], "working", "hook")
+                return pane
+            return ""
+        return tmux
+
+    def test_spawn_keeps_report_made_while_starting(self):
+        row = store.add(kind="codex", account="local-code", cwd=self.tmp.name, title="new chat")
+        store.set_status(row["id"], "done", ts=50)  # the previous process's state
+        with patch.object(mux, "tmux", side_effect=self.early_report(row, "new-window")):
+            self.assertEqual(mux.spawn(row), "%9")
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.assertTrue(store.hooked(row["id"]))
+
+    def test_switch_account_keeps_report_made_while_respawning(self):
+        store.add_account("local2", "/tmp/claude2", "claude")
+        row = store.add(kind="claude", account="local", cwd=self.tmp.name, title="chat",
+                        sid="11111111-1111-1111-1111-111111111111")
+        store.set_status(row["id"], "done", ts=50)
+        pane = {"id": row["id"], "pane": "%9"}
+        with patch.object(mux, "pane_of", return_value=pane), \
+                patch.object(mux, "tmux", side_effect=self.early_report(row, "respawn-pane")):
+            self.assertEqual(mux.switch_account(row["id"], "local2"), "")
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.assertTrue(store.hooked(row["id"]))
+
+    def watch(self, row, screen, cmd="codex", active=False):
+        """Poll the panel twice and run the remote dump over one screen."""
+        pane = {"id": row["id"], "pane": "%7", "dead": False, "active": active,
+                "cmd": cmd, "title": "chat", "path": "/repo"}
+        with patch.object(mux, "fit_pool"), patch.object(mux, "panes", return_value=[pane]), \
+                patch.object(mux, "slot_pane", return_value="%7"), \
+                patch.object(mux, "capture_many", return_value={"%7": screen}), \
+                patch.object(track, "follow"), patch.object(track, "agent_in", return_value=None), \
+                patch.object(store, "init"), \
+                patch.object(mux, "server_up", return_value=True), \
+                patch.object(mux, "tmux", return_value=""), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.poll()
+            self.s.poll()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                cli.cmd_dump(None)
+        return output.getvalue()
+
+    def hook(self, row, event, **fields):
+        from scl import hook
+        payload = {"hook_event_name": event, "session_id": "s-1", **fields}
+        with patch.dict(os.environ, {"SCL_ID": row["id"]}), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(payload))):
+            hook.main()
+
+    def test_hook_working_survives_quiet_screen(self):
+        row = store.add(kind="codex", account="local-code", cwd="/repo", title="chat")
+        self.hook(row, "UserPromptSubmit", prompt="fix it")
+        store.set_status(row["id"], "working", "hook", ts=sidebar.time.time() - 10)
+        out = self.watch(row, "• Thinking hard\n› Ask Codex to do anything")
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.assertIn("\tworking\t", out)
+
+    def test_hook_working_ends_after_long_silence(self):
+        # an interrupted turn sends no Stop; it must not stay busy forever
+        row = store.add(kind="codex", account="local-code", cwd="/repo", title="chat")
+        store.hooked(row["id"], True)
+        store.set_status(row["id"], "working", "hook",
+                         ts=sidebar.time.time() - track.TOLD_QUIET - 5)
+        self.watch(row, "› Ask Codex to do anything")
+        self.assertEqual(store.get_status(row["id"])["status"], "done")
+
+    def test_screen_working_without_hooks_still_finishes(self):
+        row = store.add(kind="codex", account="local-code", cwd="/repo", title="chat")
+        store.set_status(row["id"], "working", "screen", ts=sidebar.time.time() - 10)
+        self.watch(row, "› Ask Codex to do anything")
+        self.assertEqual(store.get_status(row["id"])["status"], "done")
+
+    def test_terminal_tab_codex_with_tall_footer_stays_working(self):
+        # landvalue: codex typed into a terminal tab, no hooks, Codex 0.179 layout
+        row = store.add(kind="shell", account="-", cwd="/repo", title="term repo")
+        store.set_status(row["id"], "idle", "scl", ts=sidebar.time.time() - 30)
+        screen = (Path(__file__).parent / "screens" / "codex_working_tall.txt").read_text()
+        screen = "\n".join([l for l in screen.splitlines() if l.strip()][-18:])
+        out = self.watch(row, screen)
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.assertIn("\tworking\t", out)
+        store.set_status(row["id"], "working", "screen", ts=sidebar.time.time() - 30)
+        self.watch(row, screen)  # a long turn is not "finished" for lack of change
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+
+    def test_local_transitions_working_waiting_working_done_visited(self):
+        row = store.add(kind="codex", account="local-code", cwd="/repo", title="chat")
+        quiet = "› Ask Codex to do anything"
+        self.hook(row, "UserPromptSubmit", prompt="fix it")
+        self.watch(row, quiet)
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.hook(row, "PermissionRequest", tool_name="Bash")
+        self.watch(row, quiet)
+        self.assertEqual(store.get_status(row["id"])["status"], "waiting")
+        self.hook(row, "PreToolUse", tool_name="Bash")
+        self.watch(row, quiet)
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.hook(row, "Stop")
+        self.watch(row, quiet)
+        done = store.get_status(row["id"])
+        self.assertEqual(done["status"], "done")
+        self.watch(row, quiet, active=True)  # visited
+        self.assertEqual(store.get_status(row["id"]), {**done, "status": "idle", "src": "seen"})
+
+    def test_remote_transitions_working_waiting_working_done_visited(self):
+        row = store.add(kind="remote", host="box", sid="abcdef", project="box:proj",
+                        cwd="/repo", account="work", title="chat", tsrc="auto")
+        steps = [("working", 100.5), ("waiting", 101.5), ("working", 102.5), ("done", 103.5)]
+        for status, ts in steps:
+            with patch.object(remote, "run", return_value=(0, self.remote_output(status, ts=ts), "")), \
+                    patch.object(remote, "code_version", return_value="version"):
+                self.s.sync("box")
+            self.assertEqual(store.get_status(row["id"])["status"], status)
+        self.s.acknowledge(row)
+        self.assertEqual(store.pending_seen(row["id"]), 103.5)
+        with patch.object(remote, "run", side_effect=[(0, "", ""),
+                (0, self.remote_output("idle", ts=103.5), "")]), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        self.assertIsNone(store.pending_seen(row["id"]))
+
+
 class ForegroundCache(unittest.TestCase):
     def setUp(self):
         track._fg.clear()

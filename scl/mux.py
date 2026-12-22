@@ -451,13 +451,20 @@ def spawn(row):
         cwd = row["cwd"]  # a remote row's folder is a path on the other machine
     args = ["new-window", "-d", "-t", "pool:", "-c", cwd, "-P", "-F", "#{pane_id}",
             "-e", f"SCL_ID={row['id']}", "-e", f"SCL_HOME={store.HOME}"]
+    # Reset before the process exists: its first hook or AGY report can land
+    # before new-window even returns, and must not be overwritten.
+    _fresh(row)
     pane = tmux(*args, *([cmd] if cmd else []), check=True)
     tmux("set-option", "-p", "-t", pane, "@scl_id", row["id"])
     store.update(row["id"], state="open")
+    return pane
+
+
+def _fresh(row):
+    """A new process is about to report for this row: forget the old one's."""
     store.hooked(row["id"], False)  # learned again from the new process
     if row["kind"] != "remote":
         store.set_status(row["id"], "idle", "scl")
-    return pane
 
 
 def new_chat(project, account, cwd, kind="claude", host="", title="", flags=""):
@@ -516,6 +523,6 @@ def switch_account(id_, account):
         return ""
     cmd, row = _command(row)
     cwd = row["cwd"] if os.path.isdir(row["cwd"]) else os.path.expanduser("~")
+    _fresh(row)  # before respawn, for the same reason as in spawn()
     tmux("respawn-pane", "-k", "-c", cwd, "-t", p["pane"], cmd)
-    store.set_status(id_, "idle", "scl")
     return ""

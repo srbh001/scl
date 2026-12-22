@@ -565,8 +565,7 @@ def cmd_dump(a):
             new = "working"
         elif seen == "waiting" and cur != "waiting" and old > wait:
             new = "waiting"
-        elif seen is None and old > 4 and (
-                cur == "working" or (cur == "waiting" and st["src"] == "screen")):
+        elif seen is None and track.quiet_done(st, hooked, old):
             new = "done"
         if new:
             store.set_status(r["id"], new, "screen")

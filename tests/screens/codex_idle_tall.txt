@@ -1,0 +1,11 @@
+• If a command hangs, press esc to interrupt it and retry with a
+  timeout. The parser now handles empty input.
+
+─ Worked for 40m 57s ─────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────
+  GPT-6.3-Astra high · /home/me/proj · Fix the parser · Main
+  [default]
+  ← for agents · ? for shortcuts                 ⚠ 1 warning · f2 to view

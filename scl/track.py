@@ -12,6 +12,11 @@ from . import store
 # terminal tab, or one running over ssh. tests/test_track.py checks these
 # against screens saved from the real agents; update those when a UI changes.
 RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
+# The agent's own busy line, "• Working (40m 57s • esc to interrupt)". It
+# carries a running clock, so prose cannot pass for it, and it may sit higher
+# up: Codex 0.179 draws a tip, the composer and a wrapped model line under it.
+RE_BUSY_LINE = re.compile(
+    r"\(\s*(?:\d+[hms]\s*)+[•·][^()\n]*\b(?:esc|ctrl\+c) to interrupt\)", re.I)
 # A question box is told by its shape, not its words: a cursor on one of the
 # choices, and the key hints underneath. Both are needed, so neither a typed
 # "❯ 1. foo" nor a reply saying "esc to cancel" looks like one.
@@ -46,9 +51,27 @@ def seen(text):
     getting anywhere until it is answered."""
     if dialog(text):
         return "waiting"
-    if RE_WORKING.search("\n".join(text.splitlines()[-8:])):
+    lines = text.splitlines()
+    if RE_WORKING.search("\n".join(lines[-8:])) or RE_BUSY_LINE.search("\n".join(lines[-16:])):
         return "working"
     return None
+
+
+# How long an agent that said "working" itself (hook, AGY report) may go
+# without a recognized busy line before scl decides the turn is over. Its own
+# Stop/idle report is what normally ends a turn; this only covers one that
+# never comes (an interrupt, a lost hook).
+TOLD_QUIET = 60
+
+
+def quiet_done(st, hooked, old, quiet=4):
+    """Nothing recognizable on the screen (seen() gave None): does that end
+    the current turn? None from seen() means no marker was found, not that
+    the agent has finished, so the agent's own "working" outlasts it."""
+    if st["status"] == "working":
+        told = hooked and st["src"] not in ("screen", "scl", "seen", "")
+        return old > (TOLD_QUIET if told else quiet)
+    return st["status"] == "waiting" and st["src"] == "screen" and old > quiet
 
 
 def at_prompt(r, p):

@@ -192,9 +192,8 @@ class Sidebar:
                     store.set_status(id_, cur, "screen")
             else:
                 self.miss[id_] = self.miss.get(id_, 0) + 1
-                gone = self.miss[id_] >= 2 and old > (4 if hooked else 2)
-                if gone and (cur == "working"
-                             or (cur == "waiting" and st["src"] == "screen")):
+                if self.miss[id_] >= 2 and track.quiet_done(
+                        {**st, "status": cur}, hooked, old, 4 if hooked else 2):
                     cur = "done"
                     store.set_status(id_, cur, "screen")
             looking = id_ == self.current and self.focused

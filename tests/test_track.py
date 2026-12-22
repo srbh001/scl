@@ -2,7 +2,9 @@
 
 The files in tests/screens are what the agents really drew (Claude Code
 2.1.353, Codex 0.170), except prose_not_a_question.txt and limit.txt, which
-are written by hand. When an agent changes its UI and a bullet stops working,
+are written by hand, and codex_*_tall.txt, which keep the layout Codex 0.179
+draws (busy line above a tip, the composer and a wrapped model line) with
+the chat text replaced. When an agent changes its UI and a bullet stops working,
 save the new screen there (tmux capture-pane -p) and add it below.
 """
 import sys
@@ -24,6 +26,8 @@ EXPECT = {
     "codex_hooks_review": "waiting",
     "codex_working": "working",
     "codex_idle": None,
+    "codex_working_tall": "working",   # busy line 8+ lines up (Codex 0.179)
+    "codex_idle_tall": None,           # finished; prose says "esc to interrupt"
     "prose_not_a_question": None,
     "limit": None,
 }
