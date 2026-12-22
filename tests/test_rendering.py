@@ -56,6 +56,7 @@ def fixture(h=36, w=34):
     s.scr = Screen(h, w)
     s.frame, s.scroll = render.Frame(s.scr), 0
     s.folded = set()
+    s.attachment_job = None
     s.cfg = {'leader': 'C-w'}
     s.project, s.activity, s.history, s.filter = None, False, False, ''
     s.mode, s.msg, s.msg_until, s.vanchor = 'list', '', 0, None

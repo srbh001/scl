@@ -4,13 +4,14 @@ import json
 import locale
 import math
 import os
+import queue
 import re
 import shlex
 import time
 
 import threading
 
-from . import mux, navigation, popup, remote, render, store, theme, track
+from . import attachments, mux, navigation, popup, remote, render, store, theme, track
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 HELP = """\
@@ -30,6 +31,7 @@ New
   c           start the agent in that terminal
   S           plain ssh tab
 This chat
+  i           attach clipboard image (no send)
   r           rename
   a           move to another account
   m           move to another project
@@ -60,6 +62,7 @@ From anywhere: {lead} then
   j k         next / previous chat
   n t r       new chat / terminal / remote
   p           find a chat
+  i           attach image to the displayed chat
   space       command palette
   ]           next chat needing attention
   b  B        back / forward through chats
@@ -114,6 +117,8 @@ class Sidebar:
         self.navigation = navigation.History()
         self.mode = "list"  # list | input | menu | confirm | help
         self.msg, self.msg_until = "", 0
+        self.attachment_job = None
+        self.attachment_results = queue.SimpleQueue()
         self.prompt, self.buf, self.on_done, self.live = "", "", None, False
         self.menu, self.menu_i, self.on_pick = [], 0, None
         self.rerr, self.raccts, self.rts, self.rlimit = {}, {}, {}, set()
@@ -552,11 +557,53 @@ class Sidebar:
             ("help", "Keyboard shortcuts", "? · all keys", self.show_help),
         ]
         if self.row():
+            actions.append(("image", "Attach clipboard image", "i · paste image path without sending", self.attach_image))
             actions.append(("rename", "Rename selected chat", "r · change its title", lambda: self.key_list("r")))
         callbacks = {id_: callback for id_, _, _, callback in actions}
         self.search("Commands", [{"id": id_, "label": label, "detail": detail,
                                   "key": detail.partition(" · ")[0] if " · " in detail else ""}
                                  for id_, label, detail, _ in actions], lambda id_: callbacks[id_]())
+
+    def attach_image(self, current=False):
+        if self.attachment_job:
+            return self.say("an image is already being attached")
+        row = self.row()
+        if current:
+            plist = mux.panes()
+            pane = mux.slot_pane(self.win, self.pane, plist)
+            id_ = next((p["id"] for p in plist if p["pane"] == pane), None)
+            row = store.get(id_) if id_ else None
+        if not row or row["state"] != "open":
+            return self.say("choose an open agent chat")
+        row = dict(row)  # Keep the destination fixed if the user navigates away.
+        self.attachment_job = (row["id"], self.sel, self.current, not current)
+        self.say("attaching image…")
+
+        def upload():
+            try:
+                attachments.attach(row)
+                result = None
+            except Exception as e:
+                result = str(e) or "Could not attach image"
+            self.attachment_results.put(result)
+
+        threading.Thread(target=upload, daemon=True).start()
+
+    def poll_attachment(self):
+        try:
+            error = self.attachment_results.get_nowait()
+        except queue.Empty:
+            return
+        id_, selection, current, focus = self.attachment_job
+        self.attachment_job = None
+        if error:
+            return self.say(error, 8)
+        if focus and self.mode == "list" and (self.sel, self.current) == (selection, current):
+            # A leader shortcut already leaves focus in the chat. A sidebar
+            # action may focus its target only if the user is still here.
+            if any(p["pane"] == self.pane and p["active"] for p in mux.panes()):
+                self.jump(id_)
+        self.say("image attached — message not sent", 6)
 
     def show_all(self):
         self.project, self.filter = None, ""
@@ -1019,7 +1066,9 @@ class Sidebar:
         self.say(f"showing {self.project or 'all projects'}")
 
     def key(self, k):
-        if k == curses.KEY_MOUSE:
+        if k == "\x19":  # leader i targets the displayed chat, even while browsing
+            self.attach_image(current=True)
+        elif k == curses.KEY_MOUSE:
             if self.mode == "list":
                 self.mouse()
         elif self.mode == "help":
@@ -1074,6 +1123,8 @@ class Sidebar:
         accs = list(store.accounts())
         if k in ("f", "\x06"):
             self.switcher()
+        elif k == "i":
+            self.attach_image()
         elif k == ":":
             self.command_palette()
         elif k == "!":
@@ -1415,6 +1466,8 @@ class Sidebar:
             self.hints(h - 2, [("d", "close"), ("m", "move"), ("esc", "cancel")])
         elif time.time() < self.msg_until:
             self.put(h - 2, 1, render.clip(self.msg, w - 2, True), T("yellow"))
+        elif self.attachment_job:
+            self.put(h - 2, 1, f"{SPIN[self.tick % len(SPIN)]} attaching image…", T("cyan"))
         elif self.filter:
             self.put(h - 2, 1, render.clip("/ " + self.filter, w - 2, True), T("cyan"))
         elif self.history:
@@ -1486,6 +1539,7 @@ class Sidebar:
                 self.key(k)
                 self.tick = int(time.time() * 8)
                 self.draw()
+            self.poll_attachment()
             # refresh once a second, but not in the middle of a burst of keys
             if (time.time() - self.last_poll > 1
                     and time.time() - self.last_key > 0.25):

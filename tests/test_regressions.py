@@ -31,6 +31,7 @@ class IsolatedStore(unittest.TestCase):
         store.ACCOUNTS.write_text("local\t/tmp/claude\tclaude\nlocal-code\t/tmp/codex\tcodex\n")
         store.PRESETS.write_text("plan\tclaude\t--permission-mode plan\nfast\tcodex\t--model test-codex\n")
         self.s = sidebar.Sidebar.__new__(sidebar.Sidebar)
+        self.s.attachment_job = None
         self.s.cfg = {"ask_flags": "off", "auto_update": "off", "leader": "C-w"}
         self.s.rerr, self.s.raccts, self.s.ragents = {}, {}, {}
         self.s.rts, self.s.rlimit, self.s.rfg = {}, set(), {}

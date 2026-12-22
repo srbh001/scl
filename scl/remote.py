@@ -1,8 +1,9 @@
 """Chats on other machines.
 
 Each machine runs its own scl: its own tmux server, Claude logins, hooks and
-sessions.tsv. Nothing is copied between machines. The local panel only asks a
-remote for its list (`scl dump`), sends it commands (`scl new`, `switch`,
+sessions.tsv. Image attachments are explicitly uploaded to the owning machine.
+The local panel asks a remote for its list (`scl dump`), sends it commands
+(`scl new`, `switch`,
 `close`) and attaches to a chat's screen (`scl attach`), all over ssh.
 """
 import os

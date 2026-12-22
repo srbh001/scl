@@ -189,6 +189,29 @@ in terminal may access clipboard". Apple's Terminal.app does not support it.
 To select with your terminal instead of scl, hold Option (iTerm2) or Fn
 (Terminal.app) while dragging; that selection spans both panes.
 
+### Image attachments
+
+Copy a screenshot to your clipboard (on Mac: Control-Command-Shift-4), then
+press `i` on a chat in the sidebar, or leader `i` (`Ctrl-w i` by default)
+from the chat. The command palette also has **Attach clipboard image**.
+The leader shortcut uses the displayed chat, even if another row is highlighted.
+
+SCL saves the image on the chat's machine and pastes its path into the draft.
+For remote chats it uploads over SSH first. Add your instructions and send when
+ready; SCL does **not** press Enter. Uploads run in the background. If you move
+to another chat during an upload, the image still goes to the original chat.
+
+Run SCL on your Mac to use the Mac clipboard; an SCL panel running over SSH
+cannot read the laptop's clipboard. macOS uses built-in tools, including TIFF
+to PNG conversion. Linux supports `wl-paste` or `xclip` with a desktop session.
+Images must fit within 25 MiB. The chat must already be running an agent.
+Use `scl update` to update both the local panel and its remotes, then reopen SCL.
+
+Files stay in `~/.scl/attachments/CHAT_ID/` on the owning machine so the agent
+can keep reading them. To attach a saved PNG instead of the clipboard:
+
+    scl attach-image CHAT_ID --file /path/to/image.png
+
 Everything the panel asks (flags, a new name, which account, "close this
 chat?", the key list) appears as a float in the middle of the window. Only the
 `/` filter is typed in the panel itself, because it narrows the list as you
@@ -307,8 +330,9 @@ scl code it pushes its own copy there (set `auto_update=off` in `~/.scl/config`
 to stop that). `scl update` does it by hand after a `git pull`.
 
 Each machine keeps its own logins, chats and files. scl only reads the remote's
-chat list and sends it commands over ssh; no credentials or conversations move
-between machines. Chats keep running on the remote if your connection drops. The
+chat list and sends it commands over ssh. Explicit image attachments are uploaded
+to the chat's machine; no credentials or conversations move between machines.
+Chats keep running on the remote if your connection drops. The
 exact exchange is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Accounts

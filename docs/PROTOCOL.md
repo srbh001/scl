@@ -10,8 +10,9 @@ between them.
   Claude logins, its own hooks and its own `~/.scl/sessions.tsv`.
 - The local side never reads the remote's files. It runs `scl` commands on the
   remote over ssh and reads their output.
-- Nothing is copied between machines except scl's own code, once, at setup. No
-  credentials, conversations or project files move.
+- SCL copies its own code at setup and update. Explicit clipboard image
+  attachments are uploaded to the owning machine. No credentials, conversations
+  or project files move.
 - There is no daemon and no open port. Everything rides on ssh, so access is
   whatever your ssh access already is.
 
@@ -52,6 +53,7 @@ that wins.
 | --- | --- | --- | --- |
 | `scl dump` | every 3 seconds | tidies its own records (see below) | the chat list |
 | `scl new -d DIR [-a ACCOUNT] [--shell]` | `n`, `N`, `R`, `t` | starts a chat in `DIR` | the new chat id |
+| `scl _receive-image ID` | image attachment | saves PNG bytes from stdin and pastes the saved path into the running agent | JSON with owner `id` and absolute `path` |
 | `scl attach ID` | opening a chat | shows that chat in the ssh terminal | the live screen |
 | `scl switch ID ACCOUNT` | `a` | restarts the chat under another of the remote's logins | nothing, or an error |
 | `scl close ID` | `x` | stops the chat | nothing, or an error |
@@ -60,6 +62,19 @@ that wins.
 
 Arguments are shell-quoted by the local side. A non-zero exit code means the
 request failed, and the last line of stderr is shown in the panel.
+
+## Image attachments (`scl _receive-image ID`)
+
+The panel reads its own machine's clipboard and sends PNG bytes on SSH stdin,
+using the owning machine's chat ID. The receiver checks that the chat is open
+and running an agent, limits input to 25 MiB, and stores a private file under
+`~/.scl/attachments/ID/`. It pastes the quoted path directly into that agent's
+tmux pane using bracketed paste when supported. It never sends Enter or resumes
+a closed chat. The reply is JSON: `{"id":"abcdef","path":"/home/user/.scl/attachments/abcdef/clipboard-….png"}`.
+
+The panel does not paste the returned path again. A timeout or malformed reply
+may occur after insertion; check the chat before retrying. Saved attachments
+remain on the owner so later turns can reference them.
 
 ## The chat list (`scl dump`)
 

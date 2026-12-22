@@ -11,7 +11,7 @@ import time
 
 import subprocess
 
-from . import mux, remote, store, track
+from . import attachments, mux, remote, store, track
 
 
 def cmd_ui(a):
@@ -723,6 +723,31 @@ def cmd_remote(a):
     return 0
 
 
+def cmd_attach_image(a):
+    try:
+        row = store.get(a.id)
+        if not row:
+            raise attachments.AttachmentError("Unknown chat ID")
+        data = attachments.read_png(a.file) if a.file else None
+        print(attachments.attach(row, data))
+        return 0
+    except (attachments.AttachmentError, OSError, RuntimeError) as e:
+        print(f"scl: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_receive_image(a):
+    try:
+        attachments.target(a.id)
+        data = sys.stdin.buffer.read(attachments.MAX_BYTES + 1)
+        path = attachments.receive(a.id, data)
+        print(json.dumps({"id": a.id, "path": path}))
+        return 0
+    except (attachments.AttachmentError, OSError, RuntimeError) as e:
+        print(f"scl: {e}", file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="scl", description="Side panel for many agent chats.")
@@ -803,6 +828,13 @@ def main(argv=None):
     s = sub.add_parser("seen", help="acknowledge viewed completions on this machine")
     s.add_argument("visits", nargs="+", metavar="ID:TIMESTAMP")
     s.set_defaults(fn=cmd_seen)
+    s = sub.add_parser("attach-image", help="paste a clipboard image path into a chat without sending")
+    s.add_argument("id")
+    s.add_argument("--file", metavar="PNG", help="use a saved PNG instead of the clipboard")
+    s.set_defaults(fn=cmd_attach_image)
+    s = sub.add_parser("_receive-image")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_receive_image)
     for name, fn, extra in (("attach", cmd_attach, ()), ("close", cmd_close, ()),
                             ("switch", cmd_switch, ("account",))):
         s = sub.add_parser(name)

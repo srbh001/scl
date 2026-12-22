@@ -119,6 +119,7 @@ bind-key ] select-pane -t "{{left}}" \\; send-keys -t "{{left}}" ]
 bind-key b select-pane -t "{{left}}" \\; send-keys -t "{{left}}" b
 bind-key B select-pane -t "{{left}}" \\; send-keys -t "{{left}}" B
 bind-key t send-keys -t "{{left}}" t
+bind-key i send-keys -t "{{left}}" C-y
 bind-key r select-pane -t "{{left}}" \\; send-keys -t "{{left}}" R
 # in a terminal tab: start a tracked Claude chat right here
 bind-key c send-keys "~/.local/bin/scl claude" Enter
