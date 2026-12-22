@@ -94,7 +94,12 @@ def install(name):
     tar = subprocess.run(["tar", "czf", "-", "--exclude", "__pycache__", "-C",
                           str(ROOT), "bin", "scl"], capture_output=True,
                          env={**os.environ, "COPYFILE_DISABLE": "1"}).stdout  # no macOS ._ files
-    return sh(name, "mkdir -p ~/.scl-src ~/.local/bin && tar xzf - -C ~/.scl-src && "
+    # Modules this copy no longer has must go too: code_version() hashes
+    # every scl/*.py, so a leftover one keeps the remote "out of date".
+    ours = " ".join(sorted(f.name for f in (ROOT / "scl").glob("*.py")))
+    prune = (f'for f in ~/.scl-src/scl/*.py; do case " {ours} " in '
+             '*" ${f##*/} "*) ;; *) rm -f "$f" ;; esac; done; ')
+    return sh(name, "mkdir -p ~/.scl-src ~/.local/bin && tar xzf - -C ~/.scl-src && " + prune +
               "ln -sf ~/.scl-src/bin/scl ~/.local/bin/scl && "
               'PATH="$HOME/.local/bin:$PATH"; for c in tmux python3; do '
               'command -v $c >/dev/null || echo "missing: $c"; done; '
