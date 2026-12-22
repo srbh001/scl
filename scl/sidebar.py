@@ -991,7 +991,7 @@ class Sidebar:
         if self.mode == "help":
             for i, line in enumerate(HELP.format(lead=self.cfg["leader"]).splitlines()):
                 self.put(3 + i, 0, line, T("soft") if line.startswith("  ")
-                         else T("magenta") | B)
+                         else T("blue") | B)
             scr.refresh()
             return
         top, room = 3, max(1, h - 6)
@@ -1010,7 +1010,7 @@ class Sidebar:
         picked = {r["id"] for r in self.chosen()} if self.vanchor else set()
         for y, item in enumerate(lines[start:start + room]):
             if isinstance(item, str):
-                x = self.put(top + y, 1, "▾ " + item[:w - 4], T("magenta") | B)
+                x = self.put(top + y, 1, "▾ " + item[:w - 4], T("blue") | B)
                 if ":" in item and item.partition(":")[0] in self.rerr:
                     self.put(top + y, min(w - 8, x + 1), "offline", T("red"))
                 continue
@@ -1021,7 +1021,7 @@ class Sidebar:
             st = "closed" if closed else self.status.get(r["id"], "idle")
             self.put(top + y, 0, " " * w, T("fg", bg))
             if r["id"] in picked:
-                self.put(top + y, 0, "┃", T("magenta", bg) | B)
+                self.put(top + y, 0, "┃", T("cyan", bg) | B)
             elif r["id"] == self.current:
                 self.put(top + y, 0, "▌", T("blue", bg))
             if part == 0:
@@ -1041,7 +1041,7 @@ class Sidebar:
             word, colour = words.get(st, ("closed" if closed else "", "soft"))
             bits = [(who, "soft"), (age(when), "soft"), (word, colour),
                     (folder if folder != r["project"].rpartition(":")[2] else "", "soft"),
-                    (self.flag_text(r.get("flags", "")), "magenta")]
+                    (self.flag_text(r.get("flags", "")), "cyan")]
             x = 4
             for text, colour in bits:
                 if text and x < w - 2:
@@ -1058,7 +1058,7 @@ class Sidebar:
         if self.mode == "menu":
             y0 = max(top, h - 4 - len(self.menu))
             self.put(y0, 0, " " * w)
-            self.put(y0, 1, self.prompt, T("magenta") | B)
+            self.put(y0, 1, self.prompt, T("blue") | B)
             for j, item in enumerate(self.menu):
                 bg = "sel" if j == self.menu_i else ""
                 self.put(y0 + 1 + j, 0, " " * w, T("fg", bg))
@@ -1072,7 +1072,7 @@ class Sidebar:
             self.put(h - 2, 1, self.prompt, T("yellow") | B)
         else:
             if self.vanchor:
-                x = self.put(h - 2, 1, f"VISUAL {len(picked)}", T("magenta") | B)
+                x = self.put(h - 2, 1, f"VISUAL {len(picked)}", T("cyan") | B)
                 self.hints(h - 1, [("d", "close"), ("D", "delete"), ("m", "move"),
                                    ("esc", "")])
                 scr.refresh()
@@ -1084,7 +1084,7 @@ class Sidebar:
                 if self.filter:
                     x = self.put(h - 2, x, "/" + self.filter, T("cyan") | B) + 2
                 if self.history:
-                    self.put(h - 2, x, "closed chats shown", T("magenta"))
+                    self.put(h - 2, x, "closed chats shown", T("blue"))
             else:
                 self.hints(h - 2, [("n", "new"), ("N", "folder"), ("R", "remote")])
             self.hints(h - 1, [("?", "help"), (f"{self.cfg['leader']} w", "switch")])

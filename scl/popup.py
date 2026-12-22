@@ -75,7 +75,7 @@ class Box:
         h, w = scr.getmaxyx()
         scr.bkgd(" ", theme.c("fg", "float"))
         scr.erase()
-        edge, title = theme.c("blue", "float"), theme.c("magenta", "float") | curses.A_BOLD
+        edge, title = theme.c("faint", "float"), theme.c("blue", "float") | curses.A_BOLD
         t = f" {self.title} "[:max(0, w - 6)]
         hint = f" {self.hint} "[:max(0, w - 6)]
         if self.border:
@@ -210,7 +210,7 @@ class Text(Box):
                     key, rest = "", line
                 if head:
                     self.put(y + n, x, line.strip()[:w],
-                             theme.c("magenta", "float") | curses.A_BOLD)
+                             theme.c("blue", "float") | curses.A_BOLD)
                 else:
                     self.put(y + n, x + 1, key[:w - 1], theme.c("blue", "float"))
                     self.put(y + n, x + 14, rest.strip()[:max(0, w - 14)],

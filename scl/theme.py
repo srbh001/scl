@@ -1,19 +1,21 @@
-"""Colours for the panel and its popups (a Tokyo Night-like palette)."""
+"""Panel colours drawn from the terminal's palette, tuned for Tokyo Night."""
 import curses
 
-# name -> (256-colour index, 8-colour fallback)
+# Use themed ANSI slots instead of fixed xterm colours: a Tokyo Night terminal
+# supplies its own blue/cyan accents and blue-grey neutrals. -1 keeps the
+# user's foreground/background, including terminal transparency.
+# name -> (16-colour index, 8-colour fallback)
 FG = {
-    "fg": (189, curses.COLOR_WHITE),       # main text
-    "soft": (103, curses.COLOR_WHITE),     # detail lines
-    "faint": (60, curses.COLOR_WHITE),     # rules, borders, hints
-    "blue": (111, curses.COLOR_BLUE),
-    "cyan": (117, curses.COLOR_CYAN),
-    "green": (149, curses.COLOR_GREEN),
-    "yellow": (179, curses.COLOR_YELLOW),
-    "red": (204, curses.COLOR_RED),
-    "magenta": (141, curses.COLOR_MAGENTA),
+    "fg": (-1, -1),                       # terminal foreground
+    "soft": (7, curses.COLOR_WHITE),      # detail lines
+    "faint": (8, curses.COLOR_WHITE),     # rules, borders, hints
+    "blue": (4, curses.COLOR_BLUE),
+    "cyan": (6, curses.COLOR_CYAN),
+    "green": (2, curses.COLOR_GREEN),
+    "yellow": (3, curses.COLOR_YELLOW),
+    "red": (1, curses.COLOR_RED),
 }
-BG = {"": -1, "sel": 236, "float": 235, "fsel": 238}
+BG = {"": -1, "sel": 8, "float": 0, "fsel": 8}
 _rich = False
 _pairs = {}
 
@@ -22,12 +24,13 @@ def setup():
     """Call once after curses starts."""
     global _rich
     curses.use_default_colors()
-    _rich = curses.COLORS >= 256
+    _rich = curses.COLORS >= 16
+    _pairs.clear()
     n = 1
     for bname, bg in BG.items():
-        for fname, (c256, c8) in FG.items():
+        for fname, (c16, c8) in FG.items():
             try:
-                curses.init_pair(n, c256 if _rich else c8, bg if _rich else -1)
+                curses.init_pair(n, c16 if _rich else c8, bg if _rich else -1)
             except curses.error:
                 pass
             _pairs[fname, bname] = n
@@ -36,6 +39,8 @@ def setup():
 
 def c(name, bg=""):
     """Attribute for a foreground colour on one of the backgrounds."""
+    if name == "faint" and bg in ("sel", "fsel"):
+        name = "soft"  # keep idle bullets and separators visible on selection
     attr = curses.color_pair(_pairs.get((name, bg), 0))
     if not _rich and bg in ("sel", "fsel"):
         attr |= curses.A_REVERSE

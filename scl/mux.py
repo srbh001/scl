@@ -83,8 +83,8 @@ set -g history-limit 20000
 set -g default-terminal "tmux-256color"
 set -ga terminal-overrides ",*:Tc"
 set -s extended-keys on
-set -g pane-border-style "fg=colour237"
-set -g pane-active-border-style "fg=colour111"
+set -g pane-border-style "fg=colour8"
+set -g pane-active-border-style "fg=blue"
 set -g set-titles on
 set -g set-titles-string "scl - #{{pane_title}}"
 # Copying: drag with the mouse (or leader [ then v ... y) and the text goes to
@@ -93,7 +93,7 @@ set -g set-titles-string "scl - #{{pane_title}}"
 set -s set-clipboard on
 set -as terminal-features ",*:clipboard"
 {copy_cmd}set -g mode-keys vi
-set -g mode-style "fg=colour189,bg=colour60"
+set -g mode-style "fg=default,bg=colour8"
 bind-key -T copy-mode-vi v send-keys -X begin-selection
 bind-key -T copy-mode-vi y send-keys -X copy-pipe-and-cancel
 bind-key -T copy-mode-vi Enter send-keys -X copy-pipe-and-cancel
