@@ -43,6 +43,7 @@ class IsolatedStore(unittest.TestCase):
         self.s.project, self.s.sel, self.s.current, self.s.vanchor = None, None, None, None
         self.s.filter, self.s.history = "", False
         self.s.activity = False
+        self.s.folded = set()
         self.s.navigation = navigation.History()
         self.s.cwd = self.tmp.name
         self.s.scr = Mock()
@@ -128,6 +129,70 @@ class IsolatedStore(unittest.TestCase):
                 patch.object(sidebar.threading, "Thread"):
             panel = sidebar.Sidebar(Mock(), None, None, None)
         self.assertFalse(panel.activity)
+
+    def test_folding_preserves_notifications_and_remembers_nested_choices(self):
+        row = store.add(kind="remote", host="box", project="box:repo", title="ready")
+        store.set_status(row["id"], "done", "remote", ts=100)
+        self.s.rows = store.load()
+        self.s.status[row["id"]] = "done"
+        self.s.rebuild()
+        folder, machine = ("folder", "box", "repo"), ("machine", "box")
+        self.s.fold(folder)
+        self.assertEqual(self.s.visible_rows(), [])
+        self.assertEqual(self.s.sel, folder)
+        self.s.fold(machine)
+        self.assertEqual(self.s.tree_items(), [machine])
+        self.assertEqual(sidebar.Sidebar.load_folds(), {machine, folder})
+        self.assertEqual(store.get_status(row["id"])["status"], "done")
+        self.assertIsNone(store.pending_seen(row["id"]))
+        self.s.fold(machine)
+        self.assertIn(folder, self.s.folded)
+        self.assertEqual(self.s.visible_rows(), [])
+
+    def test_jump_reveals_only_target_parents_and_acknowledges_target(self):
+        row = store.add(kind="remote", host="box", project="box:repo", title="ready")
+        store.set_status(row["id"], "done", "remote", ts=100)
+        self.s.folded = {("machine", "box"), ("folder", "box", "repo"), ("folder", "box", "other")}
+        with patch.object(mux, "show"), patch.object(mux, "pane_of", return_value="%5"):
+            self.s.jump(row["id"])
+        self.assertEqual(self.s.folded, {("folder", "box", "other")})
+        self.assertEqual([r["id"] for r in self.s.visible_rows()], [row["id"]])
+        self.assertEqual(store.pending_seen(row["id"]), 100)
+
+    def test_heading_keys_toggle_without_opening_or_deleting_chats(self):
+        store.add(kind="shell", project="repo", title="one")
+        self.s.rows = store.load()
+        self.s.rebuild()
+        with patch.object(self.s, "open") as opened, patch.object(self.s, "delete") as deleted:
+            self.s.key_list("h")
+            self.assertEqual(self.s.sel, ("folder", "local", "repo"))
+            self.s.key_list("\n")
+            self.assertIn(self.s.sel, self.s.folded)
+            self.s.key_list("d")
+            self.s.key_list("l")
+            self.assertNotIn(self.s.sel, self.s.folded)
+            opened.assert_not_called()
+            deleted.assert_not_called()
+
+    def test_folded_chats_are_excluded_from_number_keys_and_visual_selection(self):
+        rows = [store.add(kind="shell", project=project, title=project) for project in ("a", "b", "c")]
+        self.s.rows = store.load()
+        self.s.folded = {("folder", "local", "b")}
+        self.s.rebuild()
+        with patch.object(self.s, "open"):
+            self.s.key_list("2")
+        self.assertEqual(self.s.sel, rows[2]["id"])
+        self.s.vanchor = rows[0]["id"]
+        self.assertEqual([r["id"] for r in self.s.chosen()], [rows[0]["id"], rows[2]["id"]])
+
+    def test_new_chat_from_folded_remote_folder_uses_its_machine(self):
+        store.add(kind="remote", host="box", project="box:repo", cwd="/work/repo")
+        self.s.rows = store.load()
+        self.s.rebuild()
+        self.s.fold(("folder", "box", "repo"))
+        with patch.object(self.s, "create_remote") as create:
+            self.s.key_list("n")
+        create.assert_called_once_with("box", "/work/repo", "claude", None)
 
     def test_back_forward_open_chats_without_destroying_forward_history(self):
         rows = [store.add(kind="shell", title=str(i)) for i in range(3)]

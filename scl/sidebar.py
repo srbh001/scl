@@ -45,6 +45,9 @@ View
   f           find a chat across all machines
   :           search commands
   !           activity / machine tree
+  h l / ← →   fold / expand machine or folder
+  enter       toggle selected heading
+  z Z         fold this folder / machine
   ]           next chat needing attention
   b  B        back / forward through chats
   /           filter, esc clears
@@ -107,6 +110,7 @@ class Sidebar:
         self.filter = ""
         self.history = False
         self.activity = False  # new panels start with the machine/folder tree
+        self.folded = self.load_folds()
         self.navigation = navigation.History()
         self.mode = "list"  # list | input | menu | confirm | help
         self.msg, self.msg_until = "", 0
@@ -125,6 +129,9 @@ class Sidebar:
         if open_id:
             self.sel = open_id
             self.history = True
+            target = next((r for r in self.rows if r["id"] == open_id), None)
+            if target:
+                self.reveal(target)
             self.rebuild()
             self.open(True)
             self.history = False
@@ -348,11 +355,12 @@ class Sidebar:
                                  int(r["created"] or 0) if r["state"] == "open"
                                  else -int(r["updated"] or 0)))
         self.view = view
-        ids = [r["id"] for r in view]
+        ids = self.tree_items()
         if self.vanchor not in ids:
             self.vanchor = None
         if self.sel not in ids:
-            self.sel = self.current if self.current in ids else (ids[0] if ids else None)
+            visible = self.visible_rows()
+            self.sel = self.current if self.current in ids else (visible[0]["id"] if visible else ids[0] if ids else None)
 
     def row(self):
         for r in self.view:
@@ -365,6 +373,75 @@ class Sidebar:
                        and (self.history or r["state"] == "open")}, key=str.lower)
 
     # -- actions ------------------------------------------------------------
+    @staticmethod
+    def load_folds():
+        try:
+            saved = json.loads(store.state("folded_groups", "[]"))
+            return {tuple(key) for key in saved if isinstance(key, list)
+                    and len(key) in (2, 3) and all(isinstance(x, str) for x in key)
+                    and ((key[0] == "machine" and len(key) == 2)
+                         or (key[0] == "folder" and len(key) == 3))}
+        except (ValueError, TypeError):
+            return set()
+
+    def save_folds(self):
+        store.set_state("folded_groups", json.dumps(sorted(self.folded)), raw=True)
+
+    def reveal(self, row):
+        machine, folder = self.machine_folder(row)
+        parents = {("machine", machine), ("folder", machine, folder)}
+        if self.folded & parents:
+            self.folded -= parents
+            self.save_folds()
+
+    def tree_items(self):
+        return [item["key"] if isinstance(item, dict) else item[0]["id"]
+                for item in self.list_lines()[0] if item is not None
+                and (isinstance(item, dict) and item.get("key") is not None
+                     or isinstance(item, tuple) and item[1] == 0)]
+
+    def visible_rows(self):
+        return [item[0] for item in self.list_lines()[0] if isinstance(item, tuple) and item[1] == 0]
+
+    def fold(self, key, closed=None):
+        if self.activity or self.project or not isinstance(key, tuple):
+            return
+        if closed is None:
+            closed = key not in self.folded
+        (self.folded.add if closed else self.folded.discard)(key)
+        self.sel, self.vanchor = key, None
+        self.save_folds()
+        self.rebuild()
+
+    def fold_selected(self, machine=False):
+        row = self.row()
+        if row:
+            host, folder = self.machine_folder(row)
+            key = ("machine", host) if machine else ("folder", host, folder)
+        elif isinstance(self.sel, tuple):
+            key = ("machine", self.sel[1]) if machine else self.sel
+        else:
+            return
+        self.fold(key)
+
+    def tree_left(self):
+        if isinstance(self.sel, tuple):
+            if self.sel not in self.folded:
+                self.fold(self.sel, True)
+            elif self.sel[0] == "folder":
+                self.sel = ("machine", self.sel[1])
+        elif self.row() and not self.activity and not self.project:
+            self.sel = ("folder", *self.machine_folder(self.row()))
+
+    def tree_right(self):
+        if isinstance(self.sel, tuple):
+            if self.sel in self.folded:
+                self.fold(self.sel, False)
+            else:
+                self.move(1)
+        else:
+            self.open(True)
+
     def machine_folder(self, row):
         machine = row["host"] if row["kind"] == "remote" else "local"
         folder = row["project"]
@@ -400,6 +477,7 @@ class Sidebar:
         if self.project and row["project"] != self.project:
             self.project = None
         self.filter, self.vanchor, self.sel = "", None, id_
+        self.reveal(row)
         self.rebuild()
         self.open(True)
 
@@ -490,7 +568,7 @@ class Sidebar:
         self.say("refreshing remote statuses…")
 
     def move(self, d):
-        ids = [r["id"] for r in self.view]
+        ids = [r["id"] for r in self.visible_rows()] if self.vanchor else self.tree_items()
         if ids:
             i = ids.index(self.sel) if self.sel in ids else 0
             self.sel = ids[max(0, min(len(ids) - 1, i + d))]
@@ -499,6 +577,7 @@ class Sidebar:
         r = self.row()
         if not r:
             return
+        self.reveal(r)
         if r["kind"] == "remote" and not mux.pane_of(r["id"], self.plist):
             mux.spawn(r)  # ssh in and attach; the remote resumes it if closed
             self.plist = None
@@ -632,6 +711,10 @@ class Sidebar:
     def create(self, kind="claude", cwd=None, host="", flags=None, account=None):
         # no directory given: stay in the project of the selected chat
         sel, project = self.row(), None
+        if not cwd and isinstance(self.sel, tuple):
+            if self.sel[0] == "machine":
+                return self.say("expand the machine and choose a folder")
+            sel = next((r for r in self.view if self.machine_folder(r) == self.sel[1:]), None)
         rhost, _, rdir = (cwd or "").partition(":")  # "box:/some/dir"
         if cwd and rhost in remote.remotes():
             return self.create_remote(rhost, rdir or "~", kind, flags)
@@ -659,6 +742,7 @@ class Sidebar:
         self.filter = ""
         self.rows = store.load()
         self.sel = r["id"]
+        self.reveal(r)
         mux.show(r["id"], self.win, self.pane, True)
         self.poll()
 
@@ -708,7 +792,7 @@ class Sidebar:
             args += ["-a", account]
         if flags:
             args.append(f"--flags={flags}")
-        slot = next((p for p in self.plist
+        slot = next((p for p in self.plist or []
                      if p["win"] == self.win and p["pane"] != self.pane), None)
         if slot:
             args.append(f"--size={slot['size']}")
@@ -723,6 +807,7 @@ class Sidebar:
                 if self.project:
                     self.project = r["project"]
                 self.filter, self.sel = "", r["id"]
+                self.reveal(r)
                 self.rebuild()
                 self.open(True)
 
@@ -853,7 +938,9 @@ class Sidebar:
             self.move(1)
         elif b & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED) and y in self.hit:
             self.sel = self.hit[y]
-            if not self.vanchor:  # while selecting, a click extends the range
+            if isinstance(self.sel, tuple):
+                self.fold(self.sel)
+            elif not self.vanchor:  # while selecting, a click extends the range
                 self.open(True)
 
     def do_switch(self, name):
@@ -871,10 +958,11 @@ class Sidebar:
     def chosen(self):
         """The rows an action applies to: the visual selection, or the one
         under the cursor."""
-        ids = [r["id"] for r in self.view]
+        visible = self.visible_rows()
+        ids = [r["id"] for r in visible]
         if self.vanchor in ids and self.sel in ids:
             a, b = sorted((ids.index(self.vanchor), ids.index(self.sel)))
-            return self.view[a:b + 1]
+            return visible[a:b + 1]
         r = self.row()
         return [r] if r else []
 
@@ -1002,19 +1090,26 @@ class Sidebar:
             self.move(-10 ** 6)
         elif k == "G":
             self.move(10 ** 6)
-        elif k in ("\n", "\r", curses.KEY_ENTER, "l", curses.KEY_RIGHT):
-            self.open(True)
+        elif k in ("h", curses.KEY_LEFT):
+            self.tree_left()
+        elif k in ("l", curses.KEY_RIGHT):
+            self.tree_right()
+        elif k in ("z", "Z"):
+            self.fold_selected(k == "Z")
+        elif k in ("\n", "\r", curses.KEY_ENTER):
+            self.fold(self.sel) if isinstance(self.sel, tuple) else self.open(True)
         elif k in (" ", "o"):
-            self.open(False)
+            self.fold(self.sel) if isinstance(self.sel, tuple) else self.open(False)
         elif k in ("\x0e", "\x10"):  # ctrl-n / ctrl-p, sent by leader j / k
-            ids = [x["id"] for x in self.view]
-            if self.current in ids:
-                self.sel = self.current
-            self.move(1 if k == "\x0e" else -1)
-            self.open(True)
+            ids = [x["id"] for x in self.visible_rows()]
+            if ids:
+                i = ids.index(self.current) if self.current in ids else ids.index(self.sel) if self.sel in ids else 0
+                self.sel = ids[max(0, min(len(ids) - 1, i + (1 if k == "\x0e" else -1)))]
+                self.open(True)
         elif isinstance(k, str) and k.isdigit() and k != "0":
-            if int(k) <= len(self.view):
-                self.sel = self.view[int(k) - 1]["id"]
+            visible = self.visible_rows()
+            if int(k) <= len(visible):
+                self.sel = visible[int(k) - 1]["id"]
                 self.open(True)
         elif k == "n":
             self.create()
@@ -1171,38 +1266,61 @@ class Sidebar:
         self.rule(3)
 
     def list_lines(self):
-        lines, selected, last, heading = [], 0, None, None
-        last_machine, machine_heading = None, None
-        for number, row in enumerate(self.view, 1):
-            machine, folder = self.machine_folder(row)
-            if not self.activity and not self.project:
-                if machine != last_machine:
-                    if lines:
-                        lines.append(None)
-                    machine_heading = {"heading": machine, "colour": "blue", "count": 0, "depth": 0}
-                    lines.append(machine_heading)
-                    last_machine, last = machine, None
-                machine_heading["count"] += 1
-            _, group, colour = self.activity_group(row) if self.activity else (0, folder, "soft")
-            if (self.activity or not self.project) and group != last:
-                if lines and self.activity:
+        lines, number = [], 0
+
+        def chats(rows):
+            nonlocal number
+            for row in rows:
+                number += 1
+                lines.extend(((row, 0, number), (row, 1, number)))
+
+        def heading(name, colour, depth, rows, key=None):
+            counts = {}
+            for row in rows:
+                status = self.display_status(row)
+                counts[status] = counts.get(status, 0) + 1
+            item = {"heading": name, "colour": colour, "depth": depth,
+                    "count": len(rows), "counts": counts, "key": key,
+                    "folded": key in self.folded if key else False}
+            lines.append(item)
+            return item["folded"]
+
+        if self.activity:
+            groups = {}
+            for row in self.view:
+                groups.setdefault(self.activity_group(row), []).append(row)
+            for (_, name, colour), rows in groups.items():
+                if lines:
                     lines.append(None)
-                heading = {"heading": group, "colour": colour, "count": 0,
-                           "depth": 0 if self.activity else 1}
-                lines.append(heading)
-                last = group
-            if heading:
-                heading["count"] += 1
-            if row["id"] == self.sel:
-                selected = len(lines)
-            lines.extend(((row, 0, number), (row, 1, number)))
+                heading(name, colour, 0, rows)
+                chats(rows)
+        elif self.project:
+            chats(self.view)
+        else:
+            machines = {}
+            for row in self.view:
+                host, folder = self.machine_folder(row)
+                machines.setdefault(host, {}).setdefault(folder, []).append(row)
+            for host, folders in machines.items():
+                if lines:
+                    lines.append(None)
+                rows = [row for rows in folders.values() for row in rows]
+                if heading(host, "blue", 0, rows, ("machine", host)):
+                    continue
+                for folder, rows in folders.items():
+                    if not heading(folder, "cyan", 1, rows, ("folder", host, folder)):
+                        chats(rows)
+        selected = next((i for i, item in enumerate(lines)
+                         if isinstance(item, dict) and item.get("key") == self.sel and self.sel is not None
+                         or isinstance(item, tuple) and item[0]["id"] == self.sel), 0)
         return lines, selected
 
     def draw_list(self, top, room):
         T, B, w = theme.c, curses.A_BOLD, self.frame.w
         self.hit = {}
         lines, selected = self.list_lines()
-        self.scroll = render.viewport(self.scroll, selected, len(lines), room)
+        self.scroll = render.viewport(self.scroll, selected, len(lines), room,
+                                      1 if isinstance(self.sel, tuple) else 2)
         picked = {r["id"] for r in self.chosen()} if self.vanchor else set()
         indent = 2 if not self.activity and not self.project else 0
         for y, item in enumerate(lines[self.scroll:self.scroll + room], top):
@@ -1212,9 +1330,27 @@ class Sidebar:
                 count = str(item["count"])
                 name = item["heading"] or "Unsorted"
                 x = 1 + item["depth"] * 2
-                self.put(y, x, "▾", T("faint"))
-                self.put(y, x + 2, render.clip(name, w - len(count) - x - 5, True), T(item["colour"]) | B)
-                self.put(y, w - len(count) - 2, count, T("faint"))
+                bg = "sel" if item["key"] is not None and item["key"] == self.sel else ""
+                if item["key"] is not None:
+                    self.hit[y] = item["key"]
+                self.put(y, 0, " " * w, T("fg", bg))
+                if bg:
+                    self.put(y, 0, "▎", T("cyan", bg))
+                badges = []
+                if item["folded"]:
+                    for status, symbol, colour in (("waiting", "?", "yellow"), ("limit", "!", "red"),
+                                                   ("done", "●", "green"), ("working", "◌", "cyan"),
+                                                   ("offline", "×", "red")):
+                        if item["counts"].get(status):
+                            badges.append((f"{symbol}{item['counts'][status]}", colour))
+                badges.append((count, "faint"))
+                while sum(render.width(text) + 1 for text, _ in badges) > w - x - 10 and len(badges) > 1:
+                    badges.pop(-2)
+                right = w - 1 - sum(render.width(text) + 1 for text, _ in badges)
+                self.put(y, x, "▸" if item["folded"] else "▾", T(item["colour"], bg))
+                self.put(y, x + 2, render.clip(name, right - x - 3, True), T(item["colour"], bg) | B)
+                for text, colour in badges:
+                    right = self.put(y, right, text, T(colour, bg)) + 1
                 continue
             row, part, number = item
             chosen = row["id"] == self.sel
@@ -1268,6 +1404,10 @@ class Sidebar:
                     path = path[1:]
                 path = "…" + path
             self.put(h - 4, 2, path, T("soft"))
+        elif isinstance(self.sel, tuple):
+            label = self.sel[1] if self.sel[0] == "machine" else f"{self.sel[1]}:{self.sel[2]}"
+            self.put(h - 5, 2, render.clip(label, w - 4, True), T("cyan"))
+            self.put(h - 4, 2, "enter  expand" if self.sel in self.folded else "enter  fold", T("soft"))
         else:
             self.put(h - 5, 2, "Choose a chat to see its context", T("soft"))
         self.hints(h - 3, [("n", "new"), ("f", "find"), (":", "commands")])
@@ -1288,9 +1428,10 @@ class Sidebar:
             mode = self.mode.upper()
         self.put(h - 1, 0, " " * w, T("soft", "bar"))
         x = self.put(h - 1, 0, f" {mode} ", T("ink", "badge") | B)
-        position = next((i for i, r in enumerate(self.view, 1) if r["id"] == self.sel), 0)
-        counter = f"{position}/{len(self.view)}"
-        host = (row["host"] or "local") if row else "local"
+        visible = self.visible_rows()
+        position = next((i for i, r in enumerate(visible, 1) if r["id"] == self.sel), 0)
+        counter = f"{position}/{len(visible)}" if row else f"{len(visible)} shown"
+        host = (row["host"] or "local") if row else self.sel[1] if isinstance(self.sel, tuple) else "local"
         self.put(h - 1, x + 1, render.clip(host, w - x - len(counter) - 3, True), T("soft", "bar"))
         self.put(h - 1, w - len(counter) - 1, counter, T("blue", "bar"))
 

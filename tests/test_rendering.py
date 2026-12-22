@@ -55,6 +55,7 @@ def fixture(h=36, w=34):
     s = sidebar.Sidebar.__new__(sidebar.Sidebar)
     s.scr = Screen(h, w)
     s.frame, s.scroll = render.Frame(s.scr), 0
+    s.folded = set()
     s.cfg = {'leader': 'C-w'}
     s.project, s.activity, s.history, s.filter = None, False, False, ''
     s.mode, s.msg, s.msg_until, s.vanchor = 'list', '', 0, None
@@ -80,6 +81,27 @@ def fixture(h=36, w=34):
 
 
 class Rendering(unittest.TestCase):
+    def test_folded_machine_keeps_live_attention_counts_and_folders_are_cyan(self):
+        s = fixture()
+        s.rebuild()
+        headings = [x for x in s.list_lines()[0] if isinstance(x, dict)]
+        self.assertTrue(all(x['colour'] == 'cyan' for x in headings if x['depth'] == 1))
+        s.folded = {('machine', 'local')}
+        s.sel = ('machine', 'local')
+        with patch.object(theme, 'c', return_value=0):
+            s.draw()
+            text = s.scr.text()
+            self.assertIn('▸ local', text)
+            self.assertIn('?1', text)
+            self.assertIn('●1', text)
+            self.assertIn('◌2', text)
+            self.assertNotIn('Review API changes', text)
+            s.status['0'] = 'done'
+            s.draw()
+        self.assertIn('●2', s.scr.text())
+        self.assertIn('◌1', s.scr.text())
+        self.assertEqual(set(s.hit.values()), {('machine', 'local')})
+
     def test_bottom_right_does_not_wrap_and_cursor_is_parked_before_refresh(self):
         scr = Screen(4, 12)
         frame = render.Frame(scr)

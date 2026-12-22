@@ -50,6 +50,17 @@ The default sidebar groups chats by machine (local first, then other machines
 alphabetically), with folders nested alphabetically underneath. Combined project
 labels keep the `machine:folder` format.
 
+Machine headings are blue and folder headings are cyan. Click a heading or
+select it with `j`/`k` and press Enter to fold or expand it. `h`/Left goes to
+the parent or folds a heading; `l`/Right expands it or enters its children.
+From a chat, `z` folds its folder and `Z` folds its machine. Fold choices
+survive reopening SCL. Folded headings keep working, unread, and attention
+counts visible; folding does not mark chats as visited.
+
+Search, back/forward and `]` reveal the destination's machine and folder.
+Number shortcuts and visual selection operate only on visible chats. Pressing
+`n` on a folder uses that folder and its machine, with the usual harness chooser.
+
 The sidebar separates workspace context, grouped chats, selection details and
 a bottom status line. Each chat reserves space for its status; the selected
 chat's account, directory and flags appear below the list. A left rail marks
