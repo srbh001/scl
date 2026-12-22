@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scl import agy, cli, mux, navigation, popup, remote, sidebar, store, track
+from scl import agy, cli, mux, navigation, popup, remote, render, sidebar, store, track
 
 
 class IsolatedStore(unittest.TestCase):
@@ -46,6 +46,8 @@ class IsolatedStore(unittest.TestCase):
         self.s.navigation = navigation.History()
         self.s.cwd = self.tmp.name
         self.s.scr = Mock()
+        self.s.frame = render.Frame(self.s.scr)
+        self.s.scroll = 0
         self.s.tmux_version = 3.3
         self.s.raccts["box"] = ["remote-claude", "work"]
         self.s.ragents["box"] = {"remote-claude": "claude", "work": "codex"}

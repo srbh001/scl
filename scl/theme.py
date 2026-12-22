@@ -14,8 +14,12 @@ FG = {
     "green": (2, curses.COLOR_GREEN),
     "yellow": (3, curses.COLOR_YELLOW),
     "red": (1, curses.COLOR_RED),
+    "ink": (0, curses.COLOR_BLACK),
 }
-BG = {"": -1, "sel": 8, "float": 0, "fsel": 8}
+BG = {"": -1, "sel": 8, "float": 0, "fsel": 8, "bar": 0, "badge": 4}
+# Quiet neutral surfaces on 256-colour terminals. Accents still come from the
+# user's Tokyo Night ANSI palette; no terminal colour slots are redefined.
+SURFACES = {"sel": 236, "float": 234, "fsel": 236, "bar": 234}
 _rich = False
 _pairs = {}
 
@@ -30,7 +34,8 @@ def setup():
     for bname, bg in BG.items():
         for fname, (c16, c8) in FG.items():
             try:
-                curses.init_pair(n, c16 if _rich else c8, bg if _rich else -1)
+                surface = SURFACES.get(bname, bg) if curses.COLORS >= 256 else bg
+                curses.init_pair(n, c16 if _rich else c8, surface if _rich else -1)
             except curses.error:
                 pass
             _pairs[fname, bname] = n

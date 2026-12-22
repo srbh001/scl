@@ -10,7 +10,7 @@ import time
 
 import threading
 
-from . import mux, navigation, popup, remote, store, theme, track
+from . import mux, navigation, popup, remote, render, store, theme, track
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 HELP = """\
@@ -83,6 +83,8 @@ def age(ts):
 class Sidebar:
     def __init__(self, scr, project, account, open_id):
         self.scr = scr
+        self.frame = render.Frame(scr)
+        self.scroll = 0
         self.cfg = store.config()
         self.pane = os.environ.get("TMUX_PANE", "")
         self.win = mux.tmux("display-message", "-p", "-t", self.pane, "#{window_id}")
@@ -413,7 +415,7 @@ class Sidebar:
         self.jump(ids[index])
 
     def search(self, title, items, chosen):
-        result = self.popup("search", title, min(19, max(7, 3 + 2 * len(items))), 86,
+        result = self.popup("search", title, min(19, max(11, 6 + len(items))), 80,
                             items=json.dumps(items))
         if result is None:
             try:
@@ -421,6 +423,7 @@ class Sidebar:
                 result = (answer is not None, answer)
             finally:
                 self.scr.bkgd(" ", theme.c("fg"))
+                self.frame.invalidate()
                 self.scr.clearok(True)
                 self.last_poll = 0
         if result[0] and any(item["id"] == result[1] for item in items):
@@ -463,7 +466,8 @@ class Sidebar:
         if self.row():
             actions.append(("rename", "Rename selected chat", "r · change its title", lambda: self.key_list("r")))
         callbacks = {id_: callback for id_, _, _, callback in actions}
-        self.search("Commands", [{"id": id_, "label": label, "detail": detail}
+        self.search("Commands", [{"id": id_, "label": label, "detail": detail,
+                                  "key": detail.partition(" · ")[0] if " · " in detail else ""}
                                  for id_, label, detail, _ in actions], lambda id_: callbacks[id_]())
 
     def show_all(self):
@@ -541,6 +545,7 @@ class Sidebar:
                 pass
         # display-popup -E waits for the child to exit. If it failed to start
         # or was closed externally, there is no answer file to wait for.
+        self.frame.invalidate()
         self.scr.clearok(True)
         self.last_poll = 0
         try:
@@ -1093,13 +1098,7 @@ class Sidebar:
     # -- drawing ------------------------------------------------------------
     def put(self, y, x, s, attr=0):
         """Write text; returns the column after it."""
-        h, w = self.scr.getmaxyx()
-        if 0 <= y < h and 0 <= x < w and s:
-            try:
-                self.scr.addstr(y, x, s[:max(0, w - x)], attr)
-            except curses.error:
-                pass
-        return x + len(s)
+        return self.frame.put(y, x, s, attr)
 
     def flag_text(self, flags):
         """A chat's flags, with the parts that are presets shown as @name."""
@@ -1124,135 +1123,189 @@ class Sidebar:
             x = self.put(y, x, key, theme.c("blue") | curses.A_BOLD)
             x = self.put(y, x + 1, label, theme.c("soft")) + 2
 
-    def draw(self):
-        scr, T, B = self.scr, theme.c, curses.A_BOLD
-        scr.erase()
-        h, w = scr.getmaxyx()
-        self.put(0, 1, "scl", T("blue") | B)
-        title = ("activity" if self.activity else self.project or "all projects")
-        self.put(0, 5, title[:max(0, w - len(self.account) - 7)], T("fg") | B)
-        self.put(0, max(6, w - len(self.account) - 1), self.account, T("soft"))
-        n = {}
-        for r in self.view:
-            if r["state"] == "open":
-                s = self.display_status(r)
-                n[s] = n.get(s, 0) + 1
-        x = self.put(1, 1, f"{sum(n.values())} open", T("soft"))
-        for word, symbol, colour in (("working", "◌", "cyan"), ("waiting", "?", "yellow"),
-                                     ("done", "●", "green")):
-            k = n.get(word, 0)
-            x = self.put(1, x + 2, f"{symbol} {k}", T(colour) | (B if k else 0))
-        if n.get("limit"):
-            self.put(1, x + 2, f"! {n['limit']}", T("red") | B)
-        self.put(2, 0, "─" * w, T("faint"))
-        if self.mode == "help":
-            for i, line in enumerate(HELP.format(lead=self.cfg["leader"]).splitlines()):
-                self.put(3 + i, 0, line, T("soft") if line.startswith("  ")
-                         else T("blue") | B)
-            scr.refresh()
-            return
-        top, room = 3, max(1, h - 6)
-        self.hit = {}
-        lines, i, last = [], 0, None
-        for r in self.view:
-            _, group, colour = self.activity_group(r) if self.activity else (0, r["project"], "blue")
+    def row_agent(self, row):
+        if row["kind"] == "remote":
+            return (self.rfg.get(row["id"]) or
+                    self.ragents.get(row["host"], {}).get(row["account"]) or row["account"])
+        if row["kind"] == "shell":
+            return self.fg.get(row["id"]) or "terminal"
+        return row["kind"]
+
+    def rule(self, y, label="", colour="faint"):
+        w = self.frame.w
+        self.put(y, 1, "─" * max(0, w - 2), theme.c("faint"))
+        if label:
+            self.put(y, 2, f" {label} ", theme.c(colour))
+
+    def draw_header(self):
+        T, B, w = theme.c, curses.A_BOLD, self.frame.w
+        self.put(0, 0, " " * w, T("fg", "bar"))
+        self.put(0, 0, " SCL ", T("ink", "badge") | B)
+        self.put(0, 6, "activity" if self.activity else "projects", T("blue", "bar") | B)
+        count = str(len(self.view))
+        self.put(0, max(16, w - len(count) - 2), count, T("soft", "bar"))
+        scope = self.project or "All machines"
+        self.put(1, 2, render.clip(scope, w - 4, True), T("fg") | B)
+        counts = {}
+        for row in self.view:
+            status = self.display_status(row)
+            counts[status] = counts.get(status, 0) + 1
+        x = 2
+        for state, icon, colour in (("working", "◌", "cyan"), ("waiting", "?", "yellow"),
+                                    ("done", "●", "green"), ("limit", "!", "red"),
+                                    ("offline", "×", "red")):
+            if counts.get(state):
+                x = self.put(2, x, f"{icon} {counts[state]}  ", T(colour))
+        if x == 2:
+            self.put(2, x, "No pending activity", T("soft"))
+        self.rule(3)
+
+    def list_lines(self):
+        lines, selected, last, heading = [], 0, None, None
+        for number, row in enumerate(self.view, 1):
+            _, group, colour = self.activity_group(row) if self.activity else (0, row["project"], "blue")
             if (self.activity or not self.project) and group != last:
-                last = group
+                if lines:
+                    lines.append(None)  # space between projects, never between chats
                 heading = {"heading": group, "colour": colour, "count": 0}
-                if not self.activity and r["kind"] == "remote" and r["host"] in self.rerr:
-                    heading["heading"] += " · offline"
                 lines.append(heading)
-            if self.activity or not self.project:
+                last = group
+            if heading:
                 heading["count"] += 1
-            if r["id"] == self.sel:
-                i = len(lines)
-            lines += [(r, 0), (r, 1)]  # title line, detail line
-        start = max(0, min(i - room // 2, len(lines) - room))
-        words = {"working": ("working", "cyan"), "done": ("finished", "green"),
-                 "waiting": ("needs you", "yellow"), "limit": ("limit reached", "red"),
-                 "offline": ("offline", "red")}
+            if row["id"] == self.sel:
+                selected = len(lines)
+            lines.extend(((row, 0, number), (row, 1, number)))
+        return lines, selected
+
+    def draw_list(self, top, room):
+        T, B, w = theme.c, curses.A_BOLD, self.frame.w
+        self.hit = {}
+        lines, selected = self.list_lines()
+        self.scroll = render.viewport(self.scroll, selected, len(lines), room)
         picked = {r["id"] for r in self.chosen()} if self.vanchor else set()
-        for y, item in enumerate(lines[start:start + room]):
+        for y, item in enumerate(lines[self.scroll:self.scroll + room], top):
+            if item is None:
+                continue
             if isinstance(item, dict):
-                label = f"▾ {item['heading']}  {item['count']}"
-                self.put(top + y, 1, label[:max(0, w - 2)], T(item["colour"]) | B)
+                count = str(item["count"])
+                name = item["heading"].replace(":", " / ", 1) or "Unsorted"
+                self.put(y, 1, "▾", T("faint"))
+                self.put(y, 3, render.clip(name, w - len(count) - 6, True), T(item["colour"]) | B)
+                self.put(y, w - len(count) - 2, count, T("faint"))
                 continue
-            r, part = item
-            bg = "sel" if r["id"] == self.sel or r["id"] in picked else ""
-            self.hit[top + y] = r["id"]
-            closed = r["state"] != "open"
-            st = self.display_status(r)
-            self.put(top + y, 0, " " * w, T("fg", bg))
-            if r["id"] in picked:
-                self.put(top + y, 0, "┃", T("cyan", bg) | B)
-            elif r["id"] == self.current:
-                self.put(top + y, 0, "▌", T("blue", bg))
+            row, part, number = item
+            chosen = row["id"] == self.sel
+            bg = "sel" if chosen or row["id"] in picked else ""
+            status = self.display_status(row)
+            self.hit[y] = row["id"]
+            self.put(y, 0, " " * w, T("fg", bg))
+            if chosen or row["id"] in picked:
+                self.put(y, 0, "▎", T("cyan", bg))
+            elif row["id"] == self.current:
+                self.put(y, 0, "▎", T("blue", bg))
             if part == 0:
-                b, battr = self.bullet(r, bg)
-                self.put(top + y, 2, b, battr)
-                title = r["title"]
-                if len(title) > w - 5:
-                    title = title[:max(0, w - 6)] + "…"
-                self.put(top + y, 4, title, T("soft" if closed else "fg", bg)
-                         | (B if st in ("done", "waiting") or bg else 0))
-                continue
-            when = max(float(r["updated"] or 0), self.seen_at.get(r["id"], 0))
-            who = (self.rfg.get(r["id"]) or r["account"]) if r["kind"] == "remote" else (
-                r["account"]) if r["kind"] in store.AGENTS else (
-                (self.fg.get(r["id"]) or "terminal") if r["kind"] == "shell" else "ssh")
-            folder = os.path.basename(r["cwd"].rstrip("/"))
-            word, colour = words.get(st, ("closed" if closed else "", "soft"))
-            bits = [(word, colour), (r["project"] if self.activity else "", "blue"),
-                    (who, "soft"), (age(when), "soft"),
-                    (folder if not self.activity and folder != r["project"].rpartition(":")[2] else "", "soft"),
-                    (self.flag_text(r.get("flags", "")), "cyan")]
-            x = 4
-            for text, colour in bits:
-                if text and x < w - 2:
-                    if x > 4:
-                        x = self.put(top + y, x, " · ", T("faint", bg))
-                    left = w - 1 - x
-                    text = text if len(text) <= left else text[:max(0, left - 1)] + "…"
-                    x = self.put(top + y, x, text, T(colour, bg))
-        if not self.view:
-            self.put(top + 1, 2, "no chats here yet", T("soft"))
-            self.hints(top + 3, [("n", "new chat"), ("R", "on a remote")])
-            self.hints(top + 4, [("t", "terminal"), ("T", "terminal anywhere")])
-        self.put(h - 3, 0, "─" * w, T("faint"))
-        if self.mode == "menu":
-            y0 = max(top, h - 4 - len(self.menu))
-            self.put(y0, 0, " " * w)
-            self.put(y0, 1, self.prompt, T("blue") | B)
-            for j, item in enumerate(self.menu):
-                bg = "sel" if j == self.menu_i else ""
-                self.put(y0 + 1 + j, 0, " " * w, T("fg", bg))
-                self.put(y0 + 1 + j, 2, f"{j + 1} {item}", T("fg", bg))
-            self.hints(h - 2, [("enter", "pick"), ("esc", "cancel")])
-        elif self.mode == "input":
-            x = self.put(h - 2, 1, self.prompt, T("cyan") | B)
-            self.put(h - 2, x, (self.buf + "▏")[-(w - x - 1):], T("fg") | B)
-            self.hints(h - 1, [("enter", "ok"), ("esc", "cancel")])
-        elif self.mode == "confirm":
-            self.put(h - 2, 1, self.prompt, T("yellow") | B)
-        else:
-            if self.vanchor:
-                x = self.put(h - 2, 1, f"VISUAL {len(picked)}", T("cyan") | B)
-                self.hints(h - 1, [("d", "close"), ("D", "delete"), ("m", "move"),
-                                   ("esc", "")])
-                scr.refresh()
-                return
-            if time.time() < self.msg_until:
-                self.put(h - 2, 1, self.msg, T("yellow"))
-            elif self.filter or self.history:
-                x = 1
-                if self.filter:
-                    x = self.put(h - 2, x, "/" + self.filter, T("cyan") | B) + 2
-                if self.history:
-                    self.put(h - 2, x, "closed chats shown", T("blue"))
+                self.put(y, 1, str(number) if number < 10 else " ", T("faint", bg))
+                bullet, attr = self.bullet(row, bg)
+                self.put(y, 3, bullet, attr)
+                title_room = w - 7 - (2 if row["id"] == self.current else 0)
+                self.put(y, 5, render.clip(row["title"], title_room, True),
+                         T("soft" if status == "closed" else "fg", bg) | (B if chosen or status in ("done", "waiting") else 0))
+                if row["id"] == self.current:
+                    self.put(y, w - 3, "‹", T("blue", bg) | B)
             else:
-                self.hints(h - 2, [("n", "new"), ("]", "needs you"), ("?", "help")])
-            self.hints(h - 1, [("f", "find"), (":", "commands"), ("!", "view")])
-        scr.refresh()
+                # Reserve status space first; long account names cannot hide it.
+                word = navigation.STATUS[status]
+                right = w - render.width(word) - 2
+                who = row["project"] if self.activity else self.row_agent(row)
+                self.put(y, 5, render.clip(who, right - 6, True), T("soft", bg))
+                self.put(y, max(5, right), word, T(navigation.COLOUR[status], bg))
+        if len(lines) > room and room > 1:
+            thumb = max(1, room * room // len(lines))
+            offset = round((room - thumb) * self.scroll / max(1, len(lines) - room))
+            for y in range(top + offset, top + offset + thumb):
+                self.put(y, w - 1, "│", T("blue"))
+        if not self.view:
+            self.put(top + 1, 2, "No matching chats" if self.filter or self.project else "Your workspace is ready", T("fg") | B)
+            self.put(top + 3, 2, "n  Start a chat", T("blue"))
+            self.put(top + 4, 2, "R  Connect a machine", T("soft"))
+
+    def draw_footer(self):
+        T, B, h, w = theme.c, curses.A_BOLD, self.frame.h, self.frame.w
+        row = self.row()
+        self.rule(h - 6, "selection")
+        if row:
+            agent = self.row_agent(row)
+            account = row["account"]
+            label = agent if account in (agent, "-", "terminal", "") else f"{agent} · {account}"
+            self.put(h - 5, 2, render.clip(label, w - 4, True), T("blue"))
+            path = row["cwd"]
+            if render.width(path) > w - 4:
+                # Preserve the useful end of deep paths, by terminal cell width.
+                while path and render.width(path) > w - 5:
+                    path = path[1:]
+                path = "…" + path
+            self.put(h - 4, 2, path, T("soft"))
+        else:
+            self.put(h - 5, 2, "Choose a chat to see its context", T("soft"))
+        self.hints(h - 3, [("n", "new"), ("f", "find"), (":", "commands")])
+        if self.vanchor:
+            self.hints(h - 2, [("d", "close"), ("m", "move"), ("esc", "cancel")])
+        elif time.time() < self.msg_until:
+            self.put(h - 2, 1, render.clip(self.msg, w - 2, True), T("yellow"))
+        elif self.filter:
+            self.put(h - 2, 1, render.clip("/ " + self.filter, w - 2, True), T("cyan"))
+        elif self.history:
+            self.put(h - 2, 1, "H  Hide closed chats", T("soft"))
+        elif row and row.get("flags"):
+            self.put(h - 2, 1, render.clip(self.flag_text(row["flags"]), w - 2, True), T("cyan"))
+        else:
+            self.hints(h - 2, [("]", "needs you"), ("!", "view"), ("?", "help")])
+        mode = "VISUAL" if self.vanchor else "FILTER" if self.filter else "BROWSE"
+        if self.mode != "list":
+            mode = self.mode.upper()
+        self.put(h - 1, 0, " " * w, T("soft", "bar"))
+        x = self.put(h - 1, 0, f" {mode} ", T("ink", "badge") | B)
+        position = next((i for i, r in enumerate(self.view, 1) if r["id"] == self.sel), 0)
+        counter = f"{position}/{len(self.view)}"
+        host = (row["host"] or "local") if row else "local"
+        self.put(h - 1, x + 1, render.clip(host, w - x - len(counter) - 3, True), T("soft", "bar"))
+        self.put(h - 1, w - len(counter) - 1, counter, T("blue", "bar"))
+
+    def draw(self):
+        self.frame.begin()
+        h, w = self.frame.h, self.frame.w
+        self.draw_header()
+        if h < 13 or w < 22:
+            self.hit = {}
+            self.put(4, 1, "Enlarge the panel", theme.c("yellow"))
+            self.frame.flush()
+            return
+        self.draw_list(4, h - 10)
+        self.draw_footer()
+        if self.mode == "help":
+            for y, line in enumerate(HELP.format(lead=self.cfg["leader"]).splitlines(), 4):
+                if y >= h - 2:
+                    break
+                self.put(y, 0, " " * w)
+                self.put(y, 1, line, theme.c("soft"))
+        elif self.mode == "menu":
+            room = max(1, h - 8)
+            start = render.viewport(0, self.menu_i, len(self.menu), room, 1)
+            y0 = max(4, h - 4 - min(room, len(self.menu)))
+            for y in range(y0 - 1, h - 1):
+                self.put(y, 0, " " * w, theme.c("fg", "float"))
+            self.put(y0 - 1, 1, self.prompt, theme.c("blue", "float"))
+            for j, item in enumerate(self.menu[start:start + room], start):
+                bg = "fsel" if j == self.menu_i else "float"
+                self.put(y0 + j - start, 0, " " * w, theme.c("fg", bg))
+                self.put(y0 + j - start, 2, f"{j + 1} {item}", theme.c("fg", bg))
+            self.hints(h - 2, [("enter", "pick"), ("esc", "cancel")])
+        elif self.mode in ("input", "confirm"):
+            self.put(h - 2, 0, " " * w)
+            x = self.put(h - 2, 1, self.prompt, theme.c("cyan"))
+            if self.mode == "input":
+                self.put(h - 2, x, render.clip(self.buf + "▏", w - x - 1), theme.c("fg"))
+        self.frame.flush()
 
     def loop(self):
         self.scr.timeout(120)
@@ -1262,10 +1315,13 @@ class Sidebar:
             except curses.error:
                 k = None
             if k == curses.KEY_RESIZE:
+                self.frame.invalidate()
                 k = None
             if k is not None:
                 self.last_key = time.time()
                 self.key(k)
+                self.tick = int(time.time() * 8)
+                self.draw()
             # refresh once a second, but not in the middle of a burst of keys
             if (time.time() - self.last_poll > 1
                     and time.time() - self.last_key > 0.25):

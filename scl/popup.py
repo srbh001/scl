@@ -9,7 +9,7 @@ import locale
 import os
 from pathlib import Path
 
-from . import navigation, remote, store, theme
+from . import navigation, remote, render, store, theme
 
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACK = (curses.KEY_BACKSPACE, "\x7f", "\b")
@@ -61,21 +61,20 @@ class Box:
 
     def __init__(self, scr, title, hint, border):
         self.scr, self.title, self.hint, self.border = scr, title, hint, border
+        self.canvas = render.Frame(scr)
 
     def put(self, y, x, s, attr):
-        h, w = self.scr.getmaxyx()
-        if 0 <= y < h and 0 <= x < w and s:
-            try:
-                self.scr.addstr(y, x, s[:w - x], attr)
-            except curses.error:
-                pass  # writing the bottom-right cell always "fails"
+        return self.canvas.put(y, x, s, attr)
+
+    def paint(self):
+        self.canvas.flush()
 
     def frame(self):
         """Draw the surround; returns (top, left, height, width) of the inside."""
         scr = self.scr
         h, w = scr.getmaxyx()
         scr.bkgd(" ", theme.c("fg", "float"))
-        scr.erase()
+        self.canvas.begin()
         edge, title = theme.c("faint", "float"), theme.c("blue", "float") | curses.A_BOLD
         t = f" {self.title} "[:max(0, w - 6)]
         hint = f" {self.hint} "[:max(0, w - 6)]
@@ -85,11 +84,8 @@ class Box:
                 self.put(y, 0, "│", edge)
                 self.put(y, w - 1, "│", edge)
             self.put(h - 1, 0, "╰" + "─" * (w - 2), edge)
-            try:
-                scr.insstr(h - 1, w - 1, "╯", edge)
-            except curses.error:
-                pass
-            self.put(0, max(2, (w - len(t)) // 2), t, title)
+            self.put(h - 1, w - 1, "╯", edge)
+            self.put(0, 3, t, title)
             self.put(h - 1, max(2, w - len(hint) - 3), hint, theme.c("faint", "float"))
             return 1, 2, h - 2, w - 4
         self.put(0, max(0, (w - len(t)) // 2), t, title)
@@ -114,7 +110,7 @@ class Input(Box):
             row = y + (h - 1) // 2
             self.put(row, x, "❯", theme.c("cyan", "float") | curses.A_BOLD)
             self.put(row, x + 2, (buf + "▏")[-(w - 3):], theme.c("fg", "float"))
-            self.scr.refresh()
+            self.paint()
             k = self.key()
             if k == "\x1b":
                 return None
@@ -156,13 +152,13 @@ class Menu(Box):
                     self.put(y + n, col, "✓" if j in marked else "·",
                              theme.c("green" if j in marked else "faint", bg))
                     col += 2
-                self.put(y + n, col, label[:max(0, w - col + x)],
+                self.put(y + n, col, render.clip(label, w - col + x, True),
                          theme.c("cyan" if tag == "all" else "fg", bg)
                          | (curses.A_BOLD if j == i or tag == "all" else 0))
-                at = col + max(len(label) + 2, 9)
+                at = col + max(render.width(label) + 2, 9)
                 if note and at < x + w - 4:
-                    self.put(y + n, at, note[:x + w - at], theme.c("soft", bg))
-            self.scr.refresh()
+                    self.put(y + n, at, render.clip(note, x + w - at, True), theme.c("soft", bg))
+            self.paint()
             k = self.key()
             pick = None
             if k in ("\x1b", "q"):
@@ -193,25 +189,53 @@ class Search(Box):
             found = navigation.search(items, query)
             index = max(0, min(index, len(found) - 1))
             y, x, h, w = self.frame()
-            self.put(y, x, "❯ " + (query + "▏")[-max(1, w - 3):], theme.c("cyan", "float"))
-            self.put(y + 1, x, f"{len(found)} matches" if query else "Type a name, machine, folder or action",
-                     theme.c("soft", "float"))
-            room = max(1, (h - 3) // 2)
-            start = max(0, min(index - room // 2, len(found) - room))
+            count = f"{len(found)}/{len(items)}"
+            self.put(y, x - 1, " " * (w + 2), theme.c("fg", "bar"))
+            self.put(y, x, "/", theme.c("cyan", "bar") | curses.A_BOLD)
+            prompt = query + "▏" if query else "Type to search…"
+            self.put(y, x + 2, render.clip(prompt, w - len(count) - 4, True),
+                     theme.c("fg" if query else "soft", "bar"))
+            self.put(y, x + w - len(count), count, theme.c("soft", "bar"))
+            self.put(y + 1, x, "─" * w, theme.c("faint", "float"))
+            # Compact result rows; context belongs to the selected item's
+            # inspector, not a repeated paragraph below every command.
+            inspect = h >= 9
+            room = max(1, h - (6 if inspect else 2))
+            start = render.viewport(getattr(self, "scroll", 0), index, len(found), room, 1)
+            self.scroll = start
             for n, item in enumerate(found[start:start + room]):
-                line, bg = y + 3 + n * 2, "fsel" if start + n == index else "float"
-                for offset in (0, 1):
-                    self.put(line + offset, x - 1, " " * (w + 2), theme.c("fg", bg))
+                line, selected = y + 2 + n, start + n == index
+                bg = "fsel" if selected else "float"
+                self.put(line, x - 1, " " * (w + 2), theme.c("fg", bg))
+                self.put(line, x - 1, "▎" if selected else " ", theme.c("cyan", bg))
                 status = item.get("status", "")
                 glyph = {"working": "◌", "waiting": "?", "done": "●", "limit": "!",
-                         "offline": "!", "idle": "○"}.get(status, "›")
+                         "offline": "×", "idle": "○"}.get(status, " ")
                 self.put(line, x, glyph, theme.c(navigation.COLOUR.get(status, "blue"), bg))
-                self.put(line, x + 2, item["label"][:max(0, w - 2)],
-                         theme.c("fg", bg) | (curses.A_BOLD if start + n == index else 0))
-                self.put(line + 1, x + 2, item.get("detail", "")[:max(0, w - 2)], theme.c("soft", bg))
+                key_hint = item.get("key", "")
+                label = render.clip(item["label"], w - render.width(key_hint) - 5, True)
+                attr = theme.c("fg", bg) | (curses.A_BOLD if selected else 0)
+                self.put(line, x + 2, label, attr)
+                folded = label.casefold()
+                for word in query.casefold().split():
+                    at = folded.find(word)
+                    # Casefold may expand characters. Only overlay highlights
+                    # when indices still correspond to the original label.
+                    if at >= 0 and len(folded) == len(label):
+                        self.put(line, x + 2 + render.width(label[:at]), label[at:at + len(word)],
+                                 theme.c("cyan", bg) | curses.A_BOLD)
+                self.put(line, x + w - render.width(key_hint) - 1, key_hint, theme.c("blue", bg))
             if not found:
                 self.put(y + 3, x + 2, "No matches — try fewer words", theme.c("soft", "float"))
-            self.scr.refresh()
+            if inspect:
+                self.put(y + h - 4, x, "─" * w, theme.c("faint", "float"))
+                if found:
+                    item = found[index]
+                    self.put(y + h - 3, x + 1, render.clip(item["label"], w - 2, True),
+                             theme.c("blue", "float") | curses.A_BOLD)
+                    self.put(y + h - 2, x + 1, render.clip(item.get("detail", ""), w - 2, True),
+                             theme.c("soft", "float"))
+            self.paint()
             key = self.key()
             if key == "\x1b":
                 return None
@@ -237,7 +261,7 @@ class Confirm(Box):
             y, x, h, w = self.frame()
             row = y + (h - 1) // 2
             self.put(row, x, message[:w], theme.c("yellow", "float") | curses.A_BOLD)
-            self.scr.refresh()
+            self.paint()
             k = self.key()
             if k in ("y", "Y"):
                 return "yes"
@@ -262,7 +286,7 @@ class Text(Box):
                     self.put(y + n, x + 1, key[:w - 1], theme.c("blue", "float"))
                     self.put(y + n, x + 14, rest.strip()[:max(0, w - 14)],
                              theme.c("fg", "float"))
-            self.scr.refresh()
+            self.paint()
             k = self.key()
             if k in ("j", curses.KEY_DOWN) and top + h < len(lines):
                 top += 1
@@ -365,7 +389,7 @@ class Folder(Box):
                      theme.c("soft", "float"))
         if self.err:
             self.put(y + h - 1, x, self.err[-w:], theme.c("red", "float"))
-        self.scr.refresh()
+        self.paint()
 
 
 HINTS = {"input": "enter ok · esc cancel", "menu": "↑↓ · enter pick · esc cancel",

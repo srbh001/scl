@@ -46,6 +46,22 @@ fills the window; `F` again brings the panel back), `[` scroll, `q` quit, `backs
 
 ### Find chats and get around
 
+The sidebar separates workspace context, grouped chats, selection details and
+a bottom status line. Each chat reserves space for its status; the selected
+chat's account, directory and flags appear below the list. A left rail marks
+selection, while `‹` identifies the chat currently displayed. The status line
+shows the current interaction mode, machine and position in the list.
+
+Scrolling stays still until the selection reaches an edge. Only changed screen
+rows are repainted, with keyboard feedback drawn before background status
+polling. Blue/cyan accents follow your terminal palette; 256-colour terminals
+use subdued dark surfaces for selection, popups and the status line. No special
+font is required.
+
+Search windows use compact rows, highlighted matching text, shortcut labels and
+a separate area for the selected result's details. Their layout and the sidebar
+take cues from [LazyVim's UI](https://www.lazyvim.org/plugins/ui).
+
 | In the panel | From inside a chat | Action |
 | --- | --- | --- |
 | `f` | `C-w p` | Find an open chat across all machines |
