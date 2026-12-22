@@ -44,7 +44,7 @@ Several at once
 View
   f           find a chat across all machines
   :           search commands
-  !           activity / project view
+  !           activity / machine tree
   ]           next chat needing attention
   b  B        back / forward through chats
   /           filter, esc clears
@@ -106,7 +106,7 @@ class Sidebar:
         self.focused = False
         self.filter = ""
         self.history = False
-        self.activity = store.state("activity_view") == "1"
+        self.activity = False  # new panels start with the machine/folder tree
         self.navigation = navigation.History()
         self.mode = "list"  # list | input | menu | confirm | help
         self.msg, self.msg_until = "", 0
@@ -341,7 +341,10 @@ class Sidebar:
                 continue
             view.append(r)
         view.sort(key=lambda r: ((self.activity_group(r)[0] if self.activity else 0),
-                                 r["project"].lower(), r["state"] != "open",
+                                 self.machine_folder(r)[0] != "local",
+                                 self.machine_folder(r)[0].casefold(), self.machine_folder(r)[0],
+                                 self.machine_folder(r)[1].casefold(), self.machine_folder(r)[1],
+                                 r["state"] != "open",
                                  int(r["created"] or 0) if r["state"] == "open"
                                  else -int(r["updated"] or 0)))
         self.view = view
@@ -362,6 +365,14 @@ class Sidebar:
                        and (self.history or r["state"] == "open")}, key=str.lower)
 
     # -- actions ------------------------------------------------------------
+    def machine_folder(self, row):
+        machine = row["host"] if row["kind"] == "remote" else "local"
+        folder = row["project"]
+        prefix = machine + ":"
+        if row["kind"] == "remote" and folder.startswith(prefix):
+            folder = folder[len(prefix):]
+        return machine, folder
+
     def display_status(self, row):
         if row["state"] != "open":
             return "closed"
@@ -378,9 +389,8 @@ class Sidebar:
 
     def toggle_activity(self):
         self.activity = not self.activity
-        store.set_state("activity_view", "1" if self.activity else "0")
         self.rebuild()
-        self.say("activity: needs you → finished → working" if self.activity else "grouped by project")
+        self.say("activity: needs you → finished → working" if self.activity else "grouped by machine, then folder")
 
     def jump(self, id_):
         self.rows = store.load()
@@ -448,7 +458,7 @@ class Sidebar:
     def command_palette(self):
         actions = [
             ("find", "Go to chat", "f · search every machine, recent chats first", self.switcher),
-            ("activity", "Show projects" if self.activity else "Show activity overview", "! · needs you, finished, working", self.toggle_activity),
+            ("activity", "Show machines and folders" if self.activity else "Show activity overview", "! · toggle machine tree and activity", self.toggle_activity),
             ("attention", "Next chat needing attention", "] · questions, limits, unread completions", self.next_attention),
             ("back", "Go back", "b · previous visited chat", lambda: self.navigate(-1)),
             ("forward", "Go forward", "B · return through visited chats", lambda: self.navigate(1)),
@@ -1141,7 +1151,7 @@ class Sidebar:
         T, B, w = theme.c, curses.A_BOLD, self.frame.w
         self.put(0, 0, " " * w, T("fg", "bar"))
         self.put(0, 0, " SCL ", T("ink", "badge") | B)
-        self.put(0, 6, "activity" if self.activity else "projects", T("blue", "bar") | B)
+        self.put(0, 6, "activity" if self.activity else "machines", T("blue", "bar") | B)
         count = str(len(self.view))
         self.put(0, max(16, w - len(count) - 2), count, T("soft", "bar"))
         scope = self.project or "All machines"
@@ -1162,12 +1172,23 @@ class Sidebar:
 
     def list_lines(self):
         lines, selected, last, heading = [], 0, None, None
+        last_machine, machine_heading = None, None
         for number, row in enumerate(self.view, 1):
-            _, group, colour = self.activity_group(row) if self.activity else (0, row["project"], "blue")
+            machine, folder = self.machine_folder(row)
+            if not self.activity and not self.project:
+                if machine != last_machine:
+                    if lines:
+                        lines.append(None)
+                    machine_heading = {"heading": machine, "colour": "blue", "count": 0, "depth": 0}
+                    lines.append(machine_heading)
+                    last_machine, last = machine, None
+                machine_heading["count"] += 1
+            _, group, colour = self.activity_group(row) if self.activity else (0, folder, "soft")
             if (self.activity or not self.project) and group != last:
-                if lines:
-                    lines.append(None)  # space between projects, never between chats
-                heading = {"heading": group, "colour": colour, "count": 0}
+                if lines and self.activity:
+                    lines.append(None)
+                heading = {"heading": group, "colour": colour, "count": 0,
+                           "depth": 0 if self.activity else 1}
                 lines.append(heading)
                 last = group
             if heading:
@@ -1183,14 +1204,16 @@ class Sidebar:
         lines, selected = self.list_lines()
         self.scroll = render.viewport(self.scroll, selected, len(lines), room)
         picked = {r["id"] for r in self.chosen()} if self.vanchor else set()
+        indent = 2 if not self.activity and not self.project else 0
         for y, item in enumerate(lines[self.scroll:self.scroll + room], top):
             if item is None:
                 continue
             if isinstance(item, dict):
                 count = str(item["count"])
-                name = item["heading"].replace(":", " / ", 1) or "Unsorted"
-                self.put(y, 1, "▾", T("faint"))
-                self.put(y, 3, render.clip(name, w - len(count) - 6, True), T(item["colour"]) | B)
+                name = item["heading"] or "Unsorted"
+                x = 1 + item["depth"] * 2
+                self.put(y, x, "▾", T("faint"))
+                self.put(y, x + 2, render.clip(name, w - len(count) - x - 5, True), T(item["colour"]) | B)
                 self.put(y, w - len(count) - 2, count, T("faint"))
                 continue
             row, part, number = item
@@ -1206,9 +1229,9 @@ class Sidebar:
             if part == 0:
                 self.put(y, 1, str(number) if number < 10 else " ", T("faint", bg))
                 bullet, attr = self.bullet(row, bg)
-                self.put(y, 3, bullet, attr)
-                title_room = w - 7 - (2 if row["id"] == self.current else 0)
-                self.put(y, 5, render.clip(row["title"], title_room, True),
+                self.put(y, 3 + indent, bullet, attr)
+                title_room = w - 7 - indent - (2 if row["id"] == self.current else 0)
+                self.put(y, 5 + indent, render.clip(row["title"], title_room, True),
                          T("soft" if status == "closed" else "fg", bg) | (B if chosen or status in ("done", "waiting") else 0))
                 if row["id"] == self.current:
                     self.put(y, w - 3, "‹", T("blue", bg) | B)
@@ -1217,8 +1240,8 @@ class Sidebar:
                 word = navigation.STATUS[status]
                 right = w - render.width(word) - 2
                 who = row["project"] if self.activity else self.row_agent(row)
-                self.put(y, 5, render.clip(who, right - 6, True), T("soft", bg))
-                self.put(y, max(5, right), word, T(navigation.COLOUR[status], bg))
+                self.put(y, 5 + indent, render.clip(who, right - 6 - indent, True), T("soft", bg))
+                self.put(y, max(5 + indent, right), word, T(navigation.COLOUR[status], bg))
         if len(lines) > room and room > 1:
             thumb = max(1, room * room // len(lines))
             offset = round((room - thumb) * self.scroll / max(1, len(lines) - room))

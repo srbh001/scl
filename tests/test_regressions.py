@@ -112,16 +112,22 @@ class IsolatedStore(unittest.TestCase):
             self.s.next_attention()
             jump.assert_called_with(done["id"])
 
-    def test_activity_groups_sort_status_before_project_and_persist_preference(self):
+    def test_activity_groups_sort_status_before_project(self):
         rows = [store.add(title=title, project=project) for title, project in
                 (("idle", "a"), ("working", "b"), ("done", "c"), ("waiting", "z"))]
         self.s.rows = store.load()
         self.s.status = {r["id"]: r["title"] for r in rows}
         self.s.toggle_activity()
         self.assertEqual([r["title"] for r in self.s.view], ["waiting", "done", "working", "idle"])
-        self.assertEqual(store.state("activity_view"), "1")
         self.s.toggle_activity()
         self.assertEqual([r["title"] for r in self.s.view], ["idle", "working", "done", "waiting"])
+
+    def test_new_panel_defaults_to_machine_tree_even_with_old_activity_preference(self):
+        store.set_state("activity_view", "1")
+        with patch.object(mux, "tmux", return_value=""), patch.object(sidebar.Sidebar, "poll"), \
+                patch.object(sidebar.threading, "Thread"):
+            panel = sidebar.Sidebar(Mock(), None, None, None)
+        self.assertFalse(panel.activity)
 
     def test_back_forward_open_chats_without_destroying_forward_history(self):
         rows = [store.add(kind="shell", title=str(i)) for i in range(3)]

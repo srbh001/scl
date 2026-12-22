@@ -18,7 +18,7 @@ Needs `tmux` (3.2+), `python3` (3.8+, standard library only), and an agent:
 
 ## Use
 
-    scl                    # every project, chats grouped by project
+    scl                    # every project, machines, then folders, then chats
     scl -p terraview       # only that project's chats
     scl -p .               # only the project of the current directory
     scl -a claude2         # highlight claude2 in the new-chat chooser
@@ -46,6 +46,10 @@ fills the window; `F` again brings the panel back), `[` scroll, `q` quit, `backs
 
 ### Find chats and get around
 
+The default sidebar groups chats by machine (local first, then other machines
+alphabetically), with folders nested alphabetically underneath. Combined project
+labels keep the `machine:folder` format.
+
 The sidebar separates workspace context, grouped chats, selection details and
 a bottom status line. Each chat reserves space for its status; the selected
 chat's account, directory and flags appear below the list. A left rail marks
@@ -66,7 +70,7 @@ take cues from [LazyVim's UI](https://www.lazyvim.org/plugins/ui).
 | --- | --- | --- |
 | `f` | `C-w p` | Find an open chat across all machines |
 | `:` | `C-w Space` | Search commands |
-| `!` | Command palette → activity | Toggle activity / project grouping |
+| `!` | Command palette → activity | Toggle activity / machine tree |
 | `]` | `C-w ]` | Open the next chat needing attention |
 | `b` / `B` | `C-w b` / `C-w B` | Back / forward through visited chats |
 
@@ -78,7 +82,7 @@ finder and next-attention shortcut also reach chats outside your project filter.
 
 Activity view groups chats into **Needs you**, **Finished · unread**, **Working**,
 **Idle**, and **Offline · cached** (plus closed chats when `H` is enabled).
-It remembers your grouping preference. `]` prioritizes questions and usage
+New panels start with the machine tree; `!` switches to activity for that panel. `]` prioritizes questions and usage
 limits, then unread completions; offline chats are skipped. Back/forward history
 lasts for the current panel session and skips closed or hidden chats.
 

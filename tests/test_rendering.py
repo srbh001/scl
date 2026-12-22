@@ -69,6 +69,33 @@ def fixture(h=36, w=34):
 
 
 class Rendering(unittest.TestCase):
+    def test_machine_tree_sorts_hosts_and_folders_and_keeps_colon_names(self):
+        s = fixture(50, 50)
+        specs = [('remote', 'z-box', 'z-box:alpha'),
+                 ('remote', 'a-box', 'a-box:zulu'),
+                 ('shell', '', 'local:folder'),
+                 ('remote', 'a-box', 'a-box:alpha'),
+                 ('remote', 'a-box', 'a-box:alpha')]
+        for row, (kind, host, project) in zip(s.rows, specs):
+            row.update(kind=kind, host=host, project=project)
+        s.rebuild()
+        self.assertEqual([r['id'] for r in s.view], ['2', '3', '4', '1', '0'])
+        lines, _ = s.list_lines()
+        headings = [(line['heading'], line['depth'], line['count']) for line in lines if isinstance(line, dict)]
+        self.assertEqual(headings, [('local', 0, 1), ('local:folder', 1, 1),
+                                    ('a-box', 0, 3), ('alpha', 1, 2), ('zulu', 1, 1),
+                                    ('z-box', 0, 1), ('alpha', 1, 1)])
+        with patch.object(theme, 'c', return_value=0):
+            s.draw()
+        self.assertIn('   ▾ local:folder', s.scr.text())
+        self.assertNotIn(' / ', s.scr.text())
+        s.project = 'a-box:alpha'
+        s.rebuild()
+        with patch.object(theme, 'c', return_value=0):
+            s.draw()
+        self.assertIn('a-box:alpha', s.scr.text())
+        self.assertEqual([r['id'] for r in s.view], ['3', '4'])
+
     def test_clip_respects_wide_and_combining_cells(self):
         self.assertEqual(render.clip('界界界', 5, True), '界界…')
         self.assertEqual(render.width('cafe\u0301'), 4)
