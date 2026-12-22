@@ -2,6 +2,7 @@
 import curses
 import json
 import locale
+import math
 import os
 import re
 import shlex
@@ -20,7 +21,7 @@ Chats
   1-9         open the nth chat
   click       open a chat
 New
-  n           agent chat in this project
+  n           choose agent, chat in this project
   N           agent chat in a folder you pick
   R           chat on a remote machine
   t           terminal tab here
@@ -44,7 +45,7 @@ View
   /           filter, esc clears
   p  P        cycle projects / type one
   H           closed chats, enter resumes
-  A           account / agent for new chats
+  A           preferred account in the chooser
   q           quit, chats keep running
 From anywhere: {lead} then
   w           panel <-> chat
@@ -103,6 +104,7 @@ class Sidebar:
         self.pushed, self.last_key = set(), 0
         m = re.search(r"(\d+\.\d+)", mux.tmux("-V"))
         self.tmux_version = float(m.group(1)) if m else 0.0
+        self.sync_wake = threading.Event()
         threading.Thread(target=self.sync_loop, daemon=True).start()
         self.tick = 0
         self.last_poll = 0
@@ -141,8 +143,7 @@ class Sidebar:
                     mux.drop_pane(r["id"], self.plist)
                 cur = store.get_status(r["id"])
                 if cur["status"] == "done" and r["id"] == self.current and self.focused:
-                    store.set_status(r["id"], "idle", "seen")
-                    cur["status"] = "idle"
+                    cur = self.acknowledge(r, cur)
                 self.seen_at[r["id"]] = cur["ts"]
                 self.status[r["id"]] = ("limit" if r["id"] in self.rlimit
                                         else cur["status"])
@@ -164,6 +165,10 @@ class Sidebar:
             cur, old = st["status"], now - st["ts"]
             hooked = store.hooked(id_)
             seen = track.seen(text)
+            if r["kind"] == "agy" and hooked:
+                # AGY sends its full state via the title script. A quiet
+                # terminal does not mean that its current turn has finished.
+                seen = cur if cur in ("working", "waiting") else None
             self.fg[id_] = track.agent_in(r, p)
             if track.at_prompt(r, p):
                 # only a shell: whatever an agent left on the screen is old
@@ -196,8 +201,11 @@ class Sidebar:
             # looking at it clears "finished" at once. "asking" stays for as
             # long as the question is on the screen; it is only dropped when
             # the box has gone without an answer (dismissed with esc).
-            if looking and (cur == "done" or (cur == "waiting" and seen is None
-                                              and old > 10 and self.miss[id_] >= 3)):
+            if looking and cur == "done":
+                st = self.acknowledge(r)
+                cur = st["status"]
+            elif (looking and cur == "waiting" and seen is None
+                  and old > 10 and self.miss[id_] >= 3):
                 cur = "idle"
                 store.set_status(id_, cur, "seen")
             self.seen_at[id_] = st["ts"]
@@ -207,17 +215,40 @@ class Sidebar:
         self.rebuild()
 
     # -- remotes ------------------------------------------------------------
+    def acknowledge(self, row, st=None):
+        st = store.get_status(row["id"]) if st is None else st
+        if st["status"] == "done":
+            is_remote = row["kind"] == "remote"
+            if store.mark_seen(row["id"], st["ts"], pending=is_remote):
+                if is_remote:
+                    self.sync_wake.set()
+                return {**st, "status": "idle", "src": "seen"}
+            return store.get_status(row["id"])
+        return st
+
     def sync_loop(self):
         while True:
+            self.sync_wake.clear()
             for name in remote.remotes():
                 try:
                     self.sync(name)
                 except Exception as e:
                     store.log(f"sync {name}: {e!r}")
-            time.sleep(3)
+            self.sync_wake.wait(3)
 
     def sync(self, name):
         """Mirror the remote's open chats into local rows."""
+        local = {r["sid"]: r for r in store.load()
+                 if r["kind"] == "remote" and r["host"] == name}
+        visits = [(rid, row["id"], store.pending_seen(row["id"]))
+                  for rid, row in local.items()]
+        visits = [(rid, id_, ts) for rid, id_, ts in visits if ts is not None]
+        if visits:
+            rc, _, _ = remote.run(name, ["seen", *[
+                f"{rid}:{ts:.6f}" for rid, _, ts in visits]])
+            if not rc:
+                for _, id_, ts in visits:
+                    store.clear_pending_seen(id_, ts)
         rc, out, err = remote.run(name, ["dump"])
         if rc or not out.startswith("V\t"):
             self.rerr[name] = (err or "unreachable")[:60]
@@ -229,8 +260,6 @@ class Sidebar:
             self.pushed.add(name)  # once per run: keep the remote on our version
             rc, _, err = remote.install(name)
             self.say(f"{name}: " + ("scl updated" if not rc else f"update failed {err}"), 6)
-        local = {r["sid"]: r for r in store.load()
-                 if r["kind"] == "remote" and r["host"] == name}
         accts, agents, alive = [], {}, set()
         lines = out.splitlines()
         # The remote's answer is data from another machine: check every field
@@ -244,6 +273,12 @@ class Sidebar:
             elif f[0] == "S" and len(f) >= 10:
                 rid, project, account, kind, title, cwd, status, ts, lim = f[1:10]
                 if not remote.RID.match(rid) or status not in remote.STATUSES:
+                    continue
+                try:
+                    stamp = float(ts)
+                except ValueError:
+                    continue
+                if not math.isfinite(stamp) or stamp < 0:
                     continue
                 alive.add(rid)
                 row = local.get(rid)
@@ -261,9 +296,13 @@ class Sidebar:
                         store.update(row["id"], **new)
                 if kind in store.AGENTS:
                     agents.setdefault(account, kind)  # older remotes omit A's agent
-                if self.rts.get(row["id"]) != ts:
-                    self.rts[row["id"]] = ts
-                    store.set_status(row["id"], status, "remote")
+                # A receipt changes done -> idle without changing the event's
+                # timestamp. Preserve the owner's timestamp for future visits.
+                if self.rts.get(row["id"]) != (ts, status):
+                    self.rts[row["id"]] = (ts, status)
+                    if status == "done" and store.pending_seen(row["id"]) == stamp:
+                        status = "idle"
+                    store.set_status(row["id"], status, "remote", ts=stamp)
                 (self.rlimit.add if lim == "1" else self.rlimit.discard)(row["id"])
                 self.rfg[row["id"]] = f[10] if len(f) > 10 and f[10] in store.AGENTS else ""
         for rid, row in local.items():
@@ -322,13 +361,17 @@ class Sidebar:
             mux.spawn(r)  # ssh in and attach; the remote resumes it if closed
             self.plist = None
         elif r["state"] != "open":
-            if r["kind"] in store.AGENTS and not mux.transcript(r["account"], r["sid"]):
+            if r["kind"] in store.AGENTS and not mux.resumable(r):
                 self.say("no saved conversation - starting it fresh")
             mux.spawn(r)
             self.plist = None
         mux.show(r["id"], self.win, self.pane, focus, self.plist)
         # draw at once; the full refresh follows on the next idle tick
         self.current, self.focused, self.last_poll = r["id"], focus, 0
+        if focus:
+            st = self.acknowledge(r)
+            if self.status.get(r["id"]) != "limit":
+                self.status[r["id"]] = st["status"]
 
     def popup(self, kind, title, rows, width=64, **kw):
         """Show a centred float and wait for it. Returns (ok, value), or None
@@ -427,7 +470,7 @@ class Sidebar:
                   picked, start, 70, multi=True)
         return True
 
-    def create(self, kind="claude", cwd=None, host="", flags=None):
+    def create(self, kind="claude", cwd=None, host="", flags=None, account=None):
         # no directory given: stay in the project of the selected chat
         sel, project = self.row(), None
         rhost, _, rdir = (cwd or "").partition(":")  # "box:/some/dir"
@@ -435,7 +478,10 @@ class Sidebar:
             return self.create_remote(rhost, rdir or "~", kind, flags)
         if not cwd and sel and sel["kind"] == "remote":
             return self.create_remote(sel["host"], sel["cwd"], kind, flags)
-        if self.want_flags(kind, flags, lambda v: self.create(kind, cwd, host, v)):
+        if kind in store.AGENTS and account is None:
+            return self.local_account(lambda a, g: self.create(kind, cwd, host, flags, a))
+        if self.want_flags(kind, flags, lambda v: self.create(kind, cwd, host, v, account),
+                           account=account):
             return
         if cwd:
             cwd = os.path.abspath(os.path.expanduser(cwd))
@@ -448,7 +494,7 @@ class Sidebar:
                 return self.say("N to pick this project's directory")
         if not os.path.isdir(cwd):
             return self.say(f"no such directory: {cwd}")
-        r = mux.new_chat(project, self.account, cwd, kind, host, flags=flags or "")
+        r = mux.new_chat(project, account or self.account, cwd, kind, host, flags=flags or "")
         if self.project:
             self.project = r["project"]
         self.filter = ""
@@ -456,6 +502,17 @@ class Sidebar:
         self.sel = r["id"]
         mux.show(r["id"], self.win, self.pane, True)
         self.poll()
+
+    def local_account(self, again):
+        """Every new agent chat asks, even with one configured account."""
+        accounts = store.agents()
+        items = [f"{name}\t{agent}" for name, agent in accounts.items()]
+        names = list(accounts)
+        start = names.index(self.account) if self.account in accounts else 0
+        def chosen(item):
+            name = names[items.index(item)]
+            again(name, accounts[name])
+        self.pick("Agent / account on this machine", items, chosen, start, 60)
 
     def remote_account(self, host, again):
         """Always choose a remote login explicitly, showing which agent it runs."""
@@ -619,11 +676,12 @@ class Sidebar:
             return self.say("t opens a terminal, then c starts an agent in it")
         if p["cmd"] not in track.SHELLS:
             return self.say(f"terminal is busy running {p['cmd']}")
-        mux.tmux("send-keys", "-t", p["pane"],
-                 f"{shlex.quote(mux.SCL_BIN)} claude -a {shlex.quote(self.account)}",
-                 "Enter")
-        mux.show(r["id"], self.win, self.pane, True)
-        self.poll()
+        def start(account, agent):
+            mux.tmux("send-keys", "-t", p["pane"],
+                     f"{shlex.quote(mux.SCL_BIN)} {agent} -a {shlex.quote(account)}", "Enter")
+            mux.show(r["id"], self.win, self.pane, True)
+            self.poll()
+        self.local_account(start)
 
     def mouse(self):
         try:
@@ -836,7 +894,7 @@ class Sidebar:
             def use(name):
                 self.account = name
                 store.set_state("account", name)
-                self.say(f"new chats use {name}")
+                self.say(f"chooser starts on {name}")
             if len(accs) <= 2:
                 use(accs[(accs.index(self.account) + 1) % len(accs)])
             else:

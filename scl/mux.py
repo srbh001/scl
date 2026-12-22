@@ -331,9 +331,18 @@ def transcript(acct, sid):
     d = account_dir(acct)
     if store.agent_of(acct) == "codex":
         hits = glob.glob(str(d / "sessions" / "*" / "*" / "*" / f"rollout-*{sid}.jsonl"))
+    elif store.agent_of(acct) == "agy":
+        path = d / "brain" / sid / ".system_generated" / "logs" / "transcript.jsonl"
+        hits = [str(path)] if path.is_file() else []
     else:
         hits = glob.glob(str(d / "projects" / "*" / f"{sid}.jsonl"))
     return hits[0] if hits else None
+
+
+def resumable(row):
+    # AGY owns its conversation storage; --conversation accepts the ID
+    # reported by its state script even before a transcript is exported.
+    return bool(row["sid"]) if row["kind"] == "agy" else bool(transcript(row["account"], row["sid"]))
 
 
 def split_flags(text):
@@ -350,10 +359,11 @@ def _env(row, var, default_dir):
     cmd = ["env"]
     for v in SCRUB:
         cmd += ["-u", v]
-    if d.resolve() == Path(default_dir).expanduser().resolve():
-        cmd += ["-u", var]  # the default login must stay unset
-    else:
-        cmd.append(f"{var}={d}")
+    if var:
+        if d.resolve() == Path(default_dir).expanduser().resolve():
+            cmd += ["-u", var]  # the default login must stay unset
+        else:
+            cmd.append(f"{var}={d}")
     cmd += [f"SCL_ID={row['id']}", f"SCL_HOME={store.HOME}"]
     if store.env_file(row["account"]).exists():
         # the account's own variables (an API key) are read from its file by
@@ -393,14 +403,34 @@ def codex_cmd(row, resume, session=True):
     return shlex.join(cmd)
 
 
+def agy_cmd(row, resume, session=True):
+    # AGY has no documented per-process login-directory override. Profiles
+    # may override settings and env, while authentication stays with AGY.
+    cmd = _env(row, None, store.AGENT_DIR["agy"])
+    cmd += shlex.split(store.config()["agy_cmd"]) + split_flags(row.get("flags", ""))
+    settings = {}
+    d = account_dir(row["account"])
+    if d.resolve() != Path(store.AGENT_DIR["agy"]).expanduser().resolve():
+        try:
+            settings = json.loads((d / "settings.json").read_text())
+        except OSError:
+            pass
+    settings["title"] = {"type": "command", "enabled": True,
+                         "command": shlex.join([SCL_BIN, "_agy-status"])}
+    cmd += ["--settings", json.dumps(settings)]
+    if session and resume:
+        cmd += ["--conversation", row["sid"]]
+    return shlex.join(cmd)
+
+
 def agent_cmd(row, resume, session=True):
-    return (codex_cmd if row["kind"] == "codex" else claude_cmd)(row, resume, session)
+    return {"claude": claude_cmd, "codex": codex_cmd, "agy": agy_cmd}[row["kind"]](row, resume, session)
 
 
 def _command(row):
     """(shell command or None, row) for starting or restarting a chat."""
     if row["kind"] in store.AGENTS:
-        resume = bool(transcript(row["account"], row["sid"]))
+        resume = resumable(row)
         if not resume:
             # Claude is told its new session id; Codex reports its own (hook)
             row = store.update(row["id"], sid=str(uuid.uuid4())
@@ -432,7 +462,7 @@ def spawn(row):
 
 def new_chat(project, account, cwd, kind="claude", host="", title="", flags=""):
     """Start a chat. kind "claude" means an agent chat: the account decides
-    whether that is Claude or Codex."""
+    which harness runs it."""
     agent = kind in store.AGENTS
     if agent:
         kind = store.agent_of(account)

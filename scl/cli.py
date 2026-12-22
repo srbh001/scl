@@ -2,6 +2,7 @@
 import argparse
 import glob
 import json
+import math
 import os
 import shlex
 import signal
@@ -43,7 +44,7 @@ def cmd_ui(a):
 def cmd_blank(a):
     lead = store.config()["leader"]
     text = ["no chat open", "", "n      new chat", "N      new chat in a folder",
-            "R      new chat on a remote machine", "A      Claude, Codex or DeepSeek",
+            "R      new chat on a remote machine", "A      Claude, Codex, AGY or DeepSeek",
             "t      terminal tab here", "T      terminal in a folder or on a remote",
             "enter  open the selected chat", "?      all keys", "",
             f"{lead} w   jump between panel and chat"]
@@ -81,6 +82,15 @@ def cmd_hook(a):
         return 0
 
 
+def cmd_agy_status(a):
+    from . import agy
+    try:
+        return agy.main()
+    except Exception as e:
+        store.log(f"agy status: {e!r}")
+        return 0
+
+
 # Words after `claude` / `codex` that are not a chat: run those untouched.
 NOT_A_CHAT = {
     "claude": {"mcp", "plugin", "plugins", "update", "upgrade", "doctor", "install",
@@ -91,10 +101,14 @@ NOT_A_CHAT = {
               "sandbox", "debug", "apply", "a", "queue", "archive", "delete",
               "migrate-rollouts", "migrate-nfs-db", "unarchive", "cloud",
               "exec-server", "features", "help"},
+    "agy": {"acp", "agents", "agent", "agentview", "changelog", "conversations",
+            "help", "install", "login", "logout", "mcp", "mic-serve", "models",
+            "plugin", "plugins", "remote-control", "server", "update", "usage"},
 }
-SHELL_INIT = """# scl: in an scl terminal tab, typing claude or codex starts it tracked
+SHELL_INIT = """# scl: agent commands in an scl terminal tab start tracked chats
 claude() {{ {scl} claude --typed "$@"; }}
 codex() {{ {scl} codex --typed "$@"; }}
+agy() {{ {scl} agy --typed "$@"; }}
 """
 
 
@@ -104,14 +118,14 @@ def _typed_account(agent, args):
     does not know)."""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return None
-    if any(x in args for x in ("-p", "--print", "-h", "--help", "-v", "--version",
-                               "--settings")):
+    if any(x.split("=", 1)[0] in ("-p", "--print", "--prompt", "-h", "--help", "-v", "--version",
+                                  "--settings") for x in args):
         return None
     if args and args[0] in NOT_A_CHAT[agent]:
         return None
-    var = "CODEX_HOME" if agent == "codex" else "CLAUDE_CONFIG_DIR"
+    var = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(agent)
     want = os.path.realpath(os.path.expanduser(
-        os.environ.get(var) or store.AGENT_DIR[agent]))
+        (os.environ.get(var) if var else None) or store.AGENT_DIR[agent]))
     for name, d, ag in store._accounts():
         if ag == agent and os.path.realpath(d) == want and not store.account_env(name):
             return name
@@ -156,7 +170,8 @@ def cmd_claude(a):
                        project=store.project_of(cwd), title="new chat",
                        tsrc="auto", sid=str(uuid.uuid4()) if agent == "claude" else "")
     store.set_status(id_, "idle", "scl")
-    own = not any(x in args for x in ("-r", "--resume", "-c", "--continue", "resume"))
+    own = not any(x.split("=", 1)[0] in ("-r", "--resume", "-c", "--continue", "resume",
+                                       "--conversation") for x in args)
     cmd = shlex.split(mux.agent_cmd(row, False, session=own))
     if agent == "codex" and args[:1] in (["resume"], ["fork"]):
         # a codex subcommand goes right after the program name
@@ -170,7 +185,7 @@ def cmd_claude(a):
     finally:
         # back to a terminal tab; keep the conversation as a closed chat
         row = store.get(id_) or row
-        if mux.transcript(acct, row["sid"]) and row["title"] != "new chat":
+        if mux.resumable(row) and row["title"] != "new chat":
             store.add(project=row["project"], account=acct, kind=agent,
                       title=row["title"], tsrc=row["tsrc"], cwd=cwd,
                       sid=row["sid"], state="closed")
@@ -262,6 +277,8 @@ def _login(name, d, agent):
         return f"key and settings in {store.env_file(name)}" + (f", {host}" if host else "")
     if agent == "codex":
         return "logged in" if (d / "auth.json").exists() else "not logged in?"
+    if agent == "agy":
+        return "AGY-managed login (agy login --status)"
     for f in (d / ".claude.json", d.parent / ".claude.json"):
         try:
             return json.loads(f.read_text()).get("oauthAccount", {}).get(
@@ -477,7 +494,8 @@ def cmd_import(a):
         except OSError:
             pass
     for acct, d, agent in accounts:
-        found = _codex_sessions(d) if agent == "codex" else _claude_sessions(d)
+        found = (_codex_sessions(d) if agent == "codex" else
+                 _claude_sessions(d) if agent == "claude" else [])
         for f, sid, cwd, title, mt in found:
             real = os.path.realpath(f)
             if real in seen_files or sid in have or mt < cutoff:
@@ -537,6 +555,8 @@ def cmd_dump(a):
         st = store.get_status(r["id"])
         hooked = store.hooked(r["id"])
         cur, old, seen = st["status"], now - st["ts"], track.seen(text)
+        if r["kind"] == "agy" and hooked:
+            seen = cur if cur in ("working", "waiting") else None
         new, wait = None, 2 if hooked else 0.3
         if track.at_prompt(r, p):  # only a shell: nothing is running
             seen, text = None, ""
@@ -554,7 +574,7 @@ def cmd_dump(a):
         track.follow(r, p)
         print("\t".join(["S", r["id"], r["project"], r["account"], r["kind"],
                          store.clean(r["title"]), r["cwd"], st["status"],
-                         f"{st['ts']:.2f}",
+                         f"{st['ts']:.6f}",
                          "1" if seen != "working" and track.limit(text) else "0",
                          track.agent_in(r, p) or ""]))  # agent typed into a terminal
     if up:  # viewers whose ssh connection died
@@ -563,6 +583,23 @@ def cmd_dump(a):
             n, att, made = (line.split("\t") + ["", "0"])[:3]
             if n.startswith("view-") and att == "0" and now - int(made or 0) > 15:
                 mux.tmux("kill-session", "-t", f"={n}")
+    return 0
+
+
+def cmd_seen(a):
+    """Persist visits on the machine that owns the chats, in one request."""
+    visits = []
+    for item in a.visits:
+        rid, sep, value = item.partition(":")
+        try:
+            ts = float(value)
+        except ValueError:
+            ts = float("nan")
+        if not sep or not remote.RID.fullmatch(rid) or not math.isfinite(ts) or ts < 0:
+            sys.exit("scl seen: expected ID:TIMESTAMP")
+        visits.append((rid, ts))
+    for rid, ts in visits:
+        store.mark_seen(rid, ts)
     return 0
 
 
@@ -663,7 +700,7 @@ def cmd_remote(a):
         rc, out, err = remote.install(a.name)
         if rc:
             sys.exit(f"scl: could not set up {a.name}: {err or out.strip()}")
-        print(out.strip() or "ok: tmux, python3 and claude found")
+        print(out.strip() or "ok: tmux, python3 and an agent found")
         rc, out, err = remote.run(a.name, ["accounts"])
         print(out.rstrip() if not rc else f"could not list accounts: {err}")
         print(f"\n{a.name} is connected. Its chats appear in the panel; "
@@ -720,7 +757,7 @@ def main(argv=None):
     s.add_argument("args", nargs=argparse.REMAINDER, help="passed on to claude")
     s.set_defaults(fn=cmd_claude)
     s = sub.add_parser("accounts", help="list accounts | add: accounts NAME [DIR "
-                       "[claude|codex]] | accounts rm NAME")
+                       "[claude|codex|agy]] | accounts rm NAME")
     s.add_argument("name", nargs="?")
     s.add_argument("config_dir", nargs="?")
     s.add_argument("agent", nargs="?")
@@ -731,8 +768,8 @@ def main(argv=None):
     s.add_argument("dir", nargs="?", help="Claude config folder, default ~/.claude-deepseek")
     s.set_defaults(fn=cmd_deepseek)
     sub.add_parser("codex", help="in a terminal tab: start a tracked Codex chat")
-    sub.add_parser("shell-init", help="for your shell's rc file: makes claude and "
-                   "codex typed in an scl tab tracked chats")
+    sub.add_parser("agy", help="in a terminal tab: start a tracked Antigravity chat")
+    sub.add_parser("shell-init", help="for your shell's rc file: tracks claude, codex and agy")
     sub.add_parser("presets", help="named flags, one name for every agent: "
                    "presets NAME claude=... codex=... (presets -h)")
     s = sub.add_parser("import", help="add past Claude and Codex conversations as "
@@ -763,6 +800,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_popup)
     s = sub.add_parser("dump")
     s.set_defaults(fn=cmd_dump)
+    s = sub.add_parser("seen", help="acknowledge viewed completions on this machine")
+    s.add_argument("visits", nargs="+", metavar="ID:TIMESTAMP")
+    s.set_defaults(fn=cmd_seen)
     for name, fn, extra in (("attach", cmd_attach, ()), ("close", cmd_close, ()),
                             ("switch", cmd_switch, ("account",))):
         s = sub.add_parser(name)
@@ -772,6 +812,8 @@ def main(argv=None):
         s.set_defaults(fn=fn)
     s = sub.add_parser("hook")
     s.set_defaults(fn=cmd_hook)
+    s = sub.add_parser("_agy-status")
+    s.set_defaults(fn=cmd_agy_status)
     s = sub.add_parser("_blank")
     s.set_defaults(fn=cmd_blank)
     s = sub.add_parser("_sidebar")
@@ -784,7 +826,7 @@ def main(argv=None):
         return cmd_exec(argv[1:])
     if argv[:1] == ["presets"]:
         return cmd_presets(argv[1:])  # flags after the name are not ours to parse
-    if argv[:1] in (["claude"], ["codex"]):
+    if argv and argv[0] in store.AGENTS:
         # everything after `scl claude` (except -a ACCOUNT) belongs to the agent
         rest, account = argv[1:], None
         if rest[:1] in (["-a"], ["--account"]) and len(rest) > 1:

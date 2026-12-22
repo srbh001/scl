@@ -96,5 +96,8 @@ def install(name):
                          env={**os.environ, "COPYFILE_DISABLE": "1"}).stdout  # no macOS ._ files
     return sh(name, "mkdir -p ~/.scl-src ~/.local/bin && tar xzf - -C ~/.scl-src && "
               "ln -sf ~/.scl-src/bin/scl ~/.local/bin/scl && "
-              'PATH="$HOME/.local/bin:$PATH"; for c in tmux python3 claude; do '
-              'command -v $c >/dev/null || echo "missing: $c"; done', 60, tar)
+              'PATH="$HOME/.local/bin:$PATH"; for c in tmux python3; do '
+              'command -v $c >/dev/null || echo "missing: $c"; done; '
+              'if ! command -v claude >/dev/null && ! command -v codex >/dev/null '
+              '&& ! command -v agy >/dev/null; then echo "missing: agent (claude, codex or agy)"; fi',
+              60, tar)

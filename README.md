@@ -8,9 +8,9 @@ A side panel for many agent chats in one terminal. The left pane lists your
 chats with a status bullet; the right pane is the chat you picked. Chats keep
 running when you look at another one or quit the panel.
 
-Needs `tmux` (3.2+), `python3` (3.8+, standard library only) and `claude`.
-Codex chats need `codex`; DeepSeek chats run through `claude` with a DeepSeek
-API key.
+Needs `tmux` (3.2+), `python3` (3.8+, standard library only), and an agent:
+`claude`, `codex`, or Antigravity CLI (`agy`). DeepSeek chats run through
+`claude` with a DeepSeek API key.
 
 ## Install
 
@@ -21,7 +21,7 @@ API key.
     scl                    # every project, chats grouped by project
     scl -p terraview       # only that project's chats
     scl -p .               # only the project of the current directory
-    scl -a claude2         # new chats start on the claude2 login
+    scl -a claude2         # highlight claude2 in the new-chat chooser
     scl ls [-p PROJECT] [-a]   # list chats (-a includes closed ones)
     scl resume [-p PROJECT] [ID]   # list closed chats, or reopen one
     scl import             # add past Claude and Codex conversations as closed chats
@@ -36,7 +36,7 @@ API key.
 In the panel: `j`/`k` or the mouse wheel move, `enter` or a click opens, `n`
 new chat in the same folder, `N` new chat in a directory, `t` terminal
 tab, `T` terminal in a folder you pick or on a remote machine, `c` start the agent in that terminal, `S` ssh, `r` rename, `d` close, `D` delete, `v` select several, `a` move the chat to
-another account, `A` account for new chats (Claude, Codex, DeepSeek), `p`/`P` project filter, `m` move
+another account, `A` preferred account in the chooser (Claude, Codex, AGY, DeepSeek), `p`/`P` project filter, `m` move
 the chat to a project, `/` filter, `H` closed chats, `?` help, `q` quit.
 
 From anywhere, the leader (`C-w` by default) then: `w` panel <-> chat,
@@ -48,11 +48,15 @@ A chat's project is the git repository its directory is in (else the folder
 name). `n` starts a chat in the project of the selected chat; `N` asks for a
 directory, which is how a new project appears.
 
-For a remote chat (`R`, or `n` on an existing remote chat), choose the remote
-agent/account explicitly. The menu shows each login alongside its agent
-(Claude or Codex), even when there is only one login. The remote keeps its own
-accounts; the local `A` selection does not choose the remote agent. Starting an
-agent with `c` in a remote terminal offers the same choice.
+Every new chat (`n`, `N`, or `R`) first asks which harness/account to use,
+even with one configured account or `ask_flags=off`. The menu shows each
+account alongside its harness (Claude, Codex, or AGY). Canceling starts nothing.
+Then choose flags or a model preset; `--model MODEL` can be entered under
+`type flags…`. The selected chat supplies the folder, not the harness.
+
+Remote chats use the accounts on their own machine; the local `A` preference
+does not choose the remote agent. Starting an agent with `c` in a terminal
+also asks for an account.
 
 Starting a chat then asks which flags it gets, as a menu:
 
@@ -109,8 +113,9 @@ type `scl claude`, or `scl codex`) starts the agent there with full tracking; th
 that folder's project. When Claude exits you are back at the shell and the
 conversation is kept as a closed chat.
 
-The tag on each row (`c1`, `c2`, ...) is the account the chat runs on. New
-chats use the account shown top right; `A` changes it and it is remembered.
+The tag on each row (`c1`, `c2`, ...) is the account the chat runs on. The
+account shown top right is initially highlighted in the local new-chat chooser;
+`A` changes that preference. New chats still ask every time.
 
 ### Copy and paste
 
@@ -132,8 +137,39 @@ chat?", the key list) appears as a float in the middle of the window. Only the
 type. With tmux 3.3 or newer the floats have rounded borders; on 3.2 they use
 tmux's plain frame.
 
-Change the leader, panel width or the claude and codex commands in
+Change the leader, panel width or the `claude_cmd`, `codex_cmd`, and `agy_cmd` commands in
 `~/.scl/config`.
+
+### Antigravity CLI (AGY)
+
+Install and sign in to `agy` on each machine where it will run. SCL discovers
+it when `agy` is on PATH or `~/.gemini/antigravity-cli` exists. You can also
+register it explicitly:
+
+    scl accounts agy ~/.gemini/antigravity-cli agy
+    scl agy                     # from an SCL terminal tab
+    scl presets plan agy='--mode plan'
+    scl presets fast agy='--model YOUR_MODEL'
+
+Press `n` and choose the AGY account. AGY supports the same local/remote chat
+flow and flag presets. `scl shell-init` includes `agy` tracking; restart your
+shell or evaluate it again to pick up the new function. Login, update, models,
+server management, and headless AGY calls pass through normally.
+
+SCL uses AGY's per-session `--settings` title command to receive its conversation
+ID, title, and live state. This leaves global AGY hooks and settings files alone.
+Closing and reopening an SCL chat resumes its recorded `--conversation` ID.
+Repeated idle reports do not generate another finished notification.
+
+AGY authentication remains managed by AGY (`agy login`). Additional SCL AGY
+profiles can supply a `settings.json` directory and account environment settings;
+they do not create separate Google logins. Existing-conversation import remains
+available for Claude and Codex; AGY conversations started in SCL are tracked
+and resumable directly.
+
+References: [AGY CLI flags](https://antigravity.google/docs/cli/reference/),
+[title scripts](https://antigravity.google/docs/cli/title/),
+[state payload](https://antigravity.google/docs/cli/statusline/).
 
 ### Bullets
 
@@ -144,6 +180,15 @@ Change the leader, panel width or the claude and codex commands in
 | yellow ● | asked you something (permission, question, dialog) |
 | red ! | hit a usage limit |
 | ○ | idle |
+
+Finished notifications belong to the machine running the chat. Opening and
+focusing a finished chat acknowledges that completion there; the visit survives
+closing/reopening SCL and is reflected in other connected panels. A later
+completion still appears as unread. Remote visits clear immediately in the
+panel and are sent in the background, with retries saved on disk if the
+connection drops. Remote machines need the updated SCL code (normally copied
+by automatic sync). Existing asking/permission indicators remain visible until
+resolved.
 
 ## How it works
 
@@ -185,7 +230,7 @@ Change the leader, panel width or the claude and codex commands in
 
 `remote add` copies scl to the remote (`~/.scl-src`, linked from
 `~/.local/bin/scl`). The remote needs tmux, python3 and its own logged-in
-`claude` and/or `codex`. After that the remote's chats appear in your panel under
+`claude`, `codex`, and/or `agy`. After that the remote's chats appear in your panel under
 `prod:project`, with the same bullets.
 
 - `enter` attaches to the chat over ssh. `n` on a remote chat starts another in

@@ -2,15 +2,18 @@
 import argparse
 import contextlib
 import io
+import json
 import os
+import shlex
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scl import cli, mux, popup, remote, sidebar, store, track
+from scl import agy, cli, mux, popup, remote, sidebar, store, track
 
 
 class IsolatedStore(unittest.TestCase):
@@ -30,6 +33,8 @@ class IsolatedStore(unittest.TestCase):
         self.s.cfg = {"ask_flags": "off", "auto_update": "off"}
         self.s.rerr, self.s.raccts, self.s.ragents = {}, {}, {}
         self.s.rts, self.s.rlimit, self.s.rfg = {}, set(), {}
+        self.s.sync_wake = threading.Event()
+        self.s.status, self.s.seen_at, self.s.miss, self.s.fg = {}, {}, {}, {}
         self.s.pushed = set()
         self.s.account = "local"
         self.s.rows, self.s.view, self.s.plist = [], [], []
@@ -79,8 +84,8 @@ class IsolatedStore(unittest.TestCase):
         self.s.pick = pick
         done = Mock()
         self.s.remote_account("box", done)
-        self.assertEqual(menus[-1], ["claude", "codex"])
-        done.assert_called_once_with("work", "codex")
+        self.assertEqual(menus[-1], ["claude", "codex", "agy"])
+        done.assert_called_once_with("work", "agy")
 
     def test_remote_flags_match_agent_not_local_default(self):
         self.s.cfg["ask_flags"] = "on"
@@ -239,6 +244,332 @@ class IsolatedStore(unittest.TestCase):
     def test_added_rows_default_open_and_preserve_explicit_state(self):
         self.assertEqual(store.add(title="default")["state"], "open")
         self.assertEqual(store.add(title="closed", state="closed")["state"], "closed")
+
+
+    def remote_done(self, ts=100.123456):
+        row = store.add(kind="remote", host="box", sid="abcdef", project="box:proj",
+                        cwd="/repo", account="work", title="chat", tsrc="auto")
+        store.set_status(row["id"], "done", "remote", ts=ts)
+        return row
+
+    def test_local_new_always_asks_before_flags_or_launch(self):
+        for flags in (None, "--model test"):
+            with self.subTest(flags=flags):
+                self.s.pick = Mock()
+                with patch.object(self.s, "want_flags") as flags_menu, patch.object(mux, "new_chat") as new:
+                    self.s.create(flags=flags)
+                self.assertIn("Agent / account", self.s.pick.call_args.args[0])
+                flags_menu.assert_not_called()
+                new.assert_not_called()  # canceling the picker cannot create anything
+
+    def test_local_new_asks_even_with_only_one_account(self):
+        store.ACCOUNTS.write_text("only\t/tmp/claude\tclaude\n")
+        self.s.pick = Mock()
+        with patch.object(mux, "new_chat") as new:
+            self.s.create()
+        self.assertEqual(self.s.pick.call_args.args[1], ["only\tclaude"])
+        new.assert_not_called()
+
+    def test_local_new_uses_chosen_harness_and_its_flags(self):
+        store.add_account("gravity", store.AGENT_DIR["agy"], "agy")
+        self.s.cfg["ask_flags"] = "on"
+        def choose(title, items, callback, *args, **kwargs):
+            self.assertIn("Agent / account", title)
+            self.assertIn("gravity\tagy", items)
+            callback("gravity\tagy")
+        self.s.pick = choose
+        chosen = []
+        def flags(kind, value, again, account=None, agent=None):
+            chosen.append(account)
+            if value is None:
+                again("--model test-gravity")
+                return True
+            return False
+        with patch.object(self.s, "want_flags", side_effect=flags), \
+                patch.object(mux, "spawn"), patch.object(mux, "show"), patch.object(self.s, "poll"):
+            self.s.create()
+        row, = store.load()
+        self.assertEqual((row["kind"], row["account"], row["flags"]),
+                         ("agy", "gravity", "--model test-gravity"))
+        self.assertEqual(chosen, ["gravity", "gravity"])
+
+    def test_local_terminal_does_not_ask_for_agent(self):
+        self.s.pick = Mock()
+        with patch.object(mux, "spawn"), patch.object(mux, "show"), patch.object(self.s, "poll"):
+            self.s.create("shell")
+        self.s.pick.assert_not_called()
+        row, = store.load()
+        self.assertEqual(row["kind"], "shell")
+
+    def test_remote_agy_choice_sends_its_account_and_agent_presets(self):
+        self.s.raccts["box"] = ["gravity"]
+        self.s.ragents["box"] = {"gravity": "agy"}
+        self.s.pick = lambda title, items, callback, *a, **kw: callback(items[0])
+        with patch.object(self.s, "want_flags", return_value=False) as flags, \
+                patch.object(remote, "run", return_value=(0, "abcdef", "")) as run, \
+                patch.object(self.s, "sync"):
+            self.s.create_remote("box", "/repo", "claude")
+        self.assertEqual(flags.call_args.kwargs["agent"], "agy")
+        run.assert_called_once_with("box", ["new", "-d", "/repo", "-a", "gravity"], 30)
+
+    def agy_row(self):
+        store.add_account("gravity", store.AGENT_DIR["agy"], "agy")
+        return store.add(kind="agy", account="gravity", cwd="/repo", title="new chat", tsrc="auto")
+
+    def agy_report(self, row, state, **fields):
+        payload = {"conversation_id": "conversation-123", "agent_state": state,
+                   "conversation_title": "Fix the test", **fields}
+        with patch.dict(os.environ, {"SCL_ID": row["id"]}), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()):
+            agy.main()
+
+    def test_agy_command_uses_session_settings_and_exact_resume_id(self):
+        row = self.agy_row()
+        row = store.update(row["id"], sid="conversation-123", flags="--model 'Test Model' --mode plan")
+        cmd, updated = mux._command(row)
+        args = shlex.split(cmd)
+        self.assertEqual(args[args.index("--conversation") + 1], "conversation-123")
+        self.assertEqual(args[args.index("--model") + 1], "Test Model")
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(shlex.split(settings["title"]["command"]), [mux.SCL_BIN, "_agy-status"])
+        self.assertNotIn("--session-id", args)
+        self.assertNotIn("--continue", args)
+        self.assertEqual(updated["sid"], "conversation-123")
+
+    def test_agy_new_session_has_no_resume_flag(self):
+        args = shlex.split(mux.agent_cmd(self.agy_row(), False))
+        self.assertIn("agy", args)
+        self.assertNotIn("--conversation", args)
+        self.assertNotIn("--session-id", args)
+
+    def test_agy_idle_reports_do_not_repeat_seen_notification(self):
+        row = self.agy_row()
+        self.agy_report(row, "idle")
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        self.agy_report(row, "working")
+        self.agy_report(row, "idle")
+        st = store.get_status(row["id"])
+        self.assertEqual(st["status"], "done")
+        store.mark_seen(row["id"], st["ts"])
+        self.agy_report(row, "idle")
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        self.agy_report(row, "working")
+        self.agy_report(row, "idle")
+        self.assertEqual(store.get_status(row["id"])["status"], "done")
+        self.assertEqual(store.get(row["id"])["sid"], "conversation-123")
+        self.assertEqual(store.get(row["id"])["title"], "Fix the test")
+
+    def test_agy_confirmation_and_review_are_waiting(self):
+        row = self.agy_row()
+        for state, extra in (("reviewing", {}), ("working", {"tool_confirmation_pending": True}),
+                             ("authenticating", {}), ("error", {})):
+            with self.subTest(state=state):
+                self.agy_report(row, state, **extra)
+                self.assertEqual(store.get_status(row["id"])["status"], "waiting")
+        self.agy_report(row, "tool_use")
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+
+    def test_agy_conversation_switch_clears_previous_notification_and_preserves_user_title(self):
+        row = self.agy_row()
+        store.update(row["id"], title="my name", tsrc="user")
+        self.agy_report(row, "working")
+        self.agy_report(row, "idle")
+        self.agy_report(row, "idle", conversation_id="new-conversation")
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        self.assertEqual(store.get(row["id"])["sid"], "new-conversation")
+        self.assertEqual(store.get(row["id"])["title"], "my name")
+
+    def test_agy_quiet_terminal_does_not_override_reported_working(self):
+        row = self.agy_row()
+        store.set_status(row["id"], "working", "agy", ts=1)
+        store.hooked(row["id"], True)
+        pane = {"id": row["id"], "pane": "%7", "dead": False, "active": False,
+                "cmd": "agy", "title": "agy", "path": "/repo"}
+        with patch.object(mux, "fit_pool"), patch.object(mux, "panes", return_value=[pane]), \
+                patch.object(mux, "slot_pane", return_value="%7"), \
+                patch.object(mux, "capture_many", return_value={"%7": "quiet screen"}), \
+                patch.object(track, "follow"), patch.object(store, "init"), \
+                patch.object(mux, "server_up", return_value=True), \
+                patch.object(mux, "tmux", return_value=""), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.poll()
+            self.s.poll()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                cli.cmd_dump(None)
+        self.assertEqual(store.get_status(row["id"])["status"], "working")
+        self.assertIn("\tworking\t", output.getvalue())
+
+    def test_agy_subcommands_and_headless_calls_bypass_tracking(self):
+        self.agy_row()
+        with patch.object(sys.stdin, "isatty", return_value=True), \
+                patch.object(sys.stdout, "isatty", return_value=True):
+            self.assertEqual(cli._typed_account("agy", []), "gravity")
+            for args in (["login"], ["models"], ["server", "start"], ["--prompt=hi"], ["-p", "hi"]):
+                self.assertIsNone(cli._typed_account("agy", args))
+
+    def test_agy_cli_routes_to_its_harness(self):
+        with patch.object(cli, "cmd_claude", return_value=0) as command:
+            cli.main(["agy", "--model", "test"])
+        self.assertEqual(command.call_args.args[0].agent, "agy")
+        self.assertEqual(command.call_args.args[0].args, ["--model", "test"])
+
+    def test_agy_install_is_discovered_without_replacing_accounts(self):
+        with patch.object(store.shutil, "which", return_value="/bin/agy"):
+            store.init()
+            store.init()
+        self.assertEqual(store.agents()["agy"], "agy")
+        self.assertEqual(list(store.agents().values()).count("agy"), 1)
+        self.assertIn("local", store.accounts())
+
+    def test_hand_started_agy_is_recognized(self):
+        self.assertEqual(track.agent_in({"kind": "shell"}, {"pane": "%7", "cmd": "agy"}), "agy")
+
+    def remote_output(self, status="done", ts=100.123456):
+        return ("V\t1\tversion\nA\twork\tcodex\n"
+                f"S\tabcdef\tproj\twork\tcodex\tchat\t/repo\t{status}\t{ts:.6f}\t0\n")
+
+    def test_open_remote_acknowledges_immediately_without_network(self):
+        row = self.remote_done()
+        self.s.view, self.s.sel = [row], row["id"]
+        with patch.object(mux, "pane_of", return_value={"pane": "%7"}), \
+                patch.object(mux, "show"), patch.object(remote, "run") as run:
+            self.s.open(True)
+        run.assert_not_called()
+        self.assertEqual(self.s.status[row["id"]], "idle")
+        self.assertEqual(store.pending_seen(row["id"]), 100.123456)
+        self.assertTrue(self.s.sync_wake.is_set())
+
+    def test_remote_visit_survives_restart_and_is_sent_to_owner(self):
+        row = self.remote_done()
+        self.s.acknowledge(row)
+        self.s.rts = {}  # a new panel has no in-memory status history
+        with patch.object(remote, "run", side_effect=[(0, "", ""),
+                (0, self.remote_output("idle"), "")]) as run, \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+        self.assertEqual(run.call_args_list[0].args,
+                         ("box", ["seen", "abcdef:100.123456"]))
+        self.assertIsNone(store.pending_seen(row["id"]))
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        # Restarting again trusts the owner's already-read state.
+        self.s.rts = {}
+        with patch.object(remote, "run", return_value=(0, self.remote_output("idle"), "")) as run, \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+        run.assert_called_once_with("box", ["dump"])
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+
+    def test_failed_receipt_retries_without_resurrecting_finished(self):
+        row = self.remote_done()
+        self.s.acknowledge(row)
+        self.s.rts = {}
+        with patch.object(remote, "run", side_effect=[(255, "", "connection lost"),
+                (0, self.remote_output(), "")]), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        self.assertEqual(store.pending_seen(row["id"]), 100.123456)
+        with patch.object(remote, "run", side_effect=[(0, "", ""),
+                (0, self.remote_output("idle"), "")]), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+        self.assertIsNone(store.pending_seen(row["id"]))
+
+    def test_pending_old_visit_does_not_hide_new_remote_completion(self):
+        row = self.remote_done()
+        self.s.acknowledge(row)
+        with patch.object(remote, "run", side_effect=[(255, "", "lost"),
+                (0, self.remote_output(ts=101.123456), "")]), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+        self.assertEqual(store.get_status(row["id"])["status"], "done")
+        self.assertEqual(store.get_status(row["id"])["ts"], 101.123456)
+
+    def test_visit_from_another_panel_updates_same_timestamp(self):
+        row = self.remote_done()
+        with patch.object(remote, "run", side_effect=[
+                (0, self.remote_output(), ""), (0, self.remote_output("idle"), "")]), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.sync("box")
+            self.assertEqual(store.get_status(row["id"])["status"], "done")
+            self.s.sync("box")
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+
+    def test_late_receipt_cannot_clear_newer_event(self):
+        for status in ("working", "waiting", "done"):
+            with self.subTest(status=status):
+                store.set_status("abcdef", "done", ts=100)
+                store.set_status("abcdef", status, ts=101)
+                cli.cmd_seen(argparse.Namespace(visits=["abcdef:100"]))
+                self.assertEqual(store.get_status("abcdef")["status"], status)
+
+    def test_seen_command_validates_entire_batch_before_writing(self):
+        for invalid in ("abcdef:nan", "abcdef:inf", "abcdef:-1", "../bad:1", "abcdef", "abcdef:bad"):
+            with self.subTest(invalid=invalid):
+                store.set_status("abcdef", "done", ts=100)
+                with self.assertRaises(SystemExit):
+                    cli.cmd_seen(argparse.Namespace(visits=["abcdef:100", invalid]))
+                self.assertEqual(store.get_status("abcdef")["status"], "done")
+
+    def test_receipt_is_idempotent_and_waiting_stays_visible(self):
+        store.set_status("abcdef", "done", ts=100.123456)
+        cli.main(["seen", "abcdef:100.123456"])
+        cli.main(["seen", "abcdef:100.123456"])
+        self.assertEqual(store.get_status("abcdef")["status"], "idle")
+        store.set_status("abcdef", "waiting", ts=101)
+        cli.main(["seen", "abcdef:101"])
+        self.assertEqual(store.get_status("abcdef")["status"], "waiting")
+
+    def test_status_events_are_distinct_within_one_clock_tick(self):
+        with patch.object(store.time, "time", return_value=1800000000.123456):
+            store.set_status("abcdef", "done")
+            first = store.get_status("abcdef")["ts"]
+            store.set_status("abcdef", "working")
+            store.set_status("abcdef", "done")
+            self.assertGreater(store.get_status("abcdef")["ts"], first)
+            self.assertFalse(store.mark_seen("abcdef", first))
+
+    def test_sending_old_receipt_preserves_new_pending_visit(self):
+        row = self.remote_done()
+        self.s.acknowledge(row)
+        store.set_status(row["id"], "done", "remote", ts=101)
+        self.s.acknowledge(row)
+        store.clear_pending_seen(row["id"], 100.123456)
+        self.assertEqual(store.pending_seen(row["id"]), 101)
+
+    def test_local_visit_survives_poll_and_remote_dump(self):
+        row = store.add(kind="claude", account="local", cwd="/repo", title="chat")
+        pane = {"id": row["id"], "pane": "%7", "dead": False, "active": True,
+                "cmd": "claude", "title": "chat", "path": "/repo"}
+        store.set_status(row["id"], "done", ts=100.123456)
+        with patch.object(mux, "fit_pool"), patch.object(mux, "panes", return_value=[pane]), \
+                patch.object(mux, "slot_pane", return_value="%7"), \
+                patch.object(mux, "capture_many", return_value={"%7": "idle prompt"}), \
+                patch.object(track, "follow"), patch.object(store, "init"), \
+                patch.object(mux, "server_up", return_value=True), \
+                patch.object(mux, "tmux", return_value=""), \
+                patch.object(remote, "code_version", return_value="version"):
+            self.s.poll()
+            self.assertEqual(self.s.status[row["id"]], "idle")
+            pane["active"] = False
+            self.s.poll()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                cli.cmd_dump(None)
+        self.assertIn("\tidle\t100.123456\t", output.getvalue())
+        self.assertIsNone(store.pending_seen(row["id"]))
+
+    def test_remote_completion_while_focused_is_acknowledged_by_poll(self):
+        row = self.remote_done()
+        pane = {"id": row["id"], "pane": "%7", "dead": False, "active": True}
+        with patch.object(mux, "fit_pool"), patch.object(mux, "panes", return_value=[pane]), \
+                patch.object(mux, "slot_pane", return_value="%7"), \
+                patch.object(mux, "capture_many", return_value={}):
+            self.s.poll()
+        self.assertEqual(store.get_status(row["id"])["status"], "idle")
+        self.assertEqual(store.pending_seen(row["id"]), 100.123456)
 
 
 class ForegroundCache(unittest.TestCase):

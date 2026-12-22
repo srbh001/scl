@@ -1,6 +1,8 @@
 """On-disk state: the sessions TSV, accounts, per-session status files, config."""
 import fcntl
+import math
 import os
+import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,22 +21,25 @@ DEFAULT_DIR = Path("~/.claude").expanduser()
 # prompt (first message), agent (Claude named it), user (renamed by hand).
 FIELDS = ["id", "project", "account", "kind", "title", "tsrc", "cwd", "host",
           "sid", "created", "updated", "state", "flags"]
-DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "codex_cmd": "codex",
+DEFAULTS = {"leader": "C-w", "claude_cmd": "claude", "codex_cmd": "codex", "agy_cmd": "agy",
             "sidebar_width": "34", "auto_update": "on", "ask_flags": "on"}
 # The agents a chat can run. A row's `kind` is one of these, or shell / ssh /
-# remote. Each account belongs to one agent.
-AGENTS = ("claude", "codex")
-AGENT_DIR = {"claude": "~/.claude", "codex": "~/.codex"}
+# remote. Each account/profile belongs to one agent.
+AGENTS = ("claude", "codex", "agy")
+AGENT_DIR = {"claude": "~/.claude", "codex": "~/.codex",
+             "agy": "~/.gemini/antigravity-cli"}
 PRESETS = HOME / "presets.tsv"
 ENV = HOME / "env"
 ACCOUNTS_HEAD = ("# name\tconfig_dir\tagent   (one login per line; agent is claude "
-                 "or codex, claude if left out)\n")
+                 "or codex or agy, claude if left out)\n")
 PRESETS_HEAD = ("# name\twhere\tflags   (named flags, offered when a chat starts. `where` is "
-                "an agent, claude or codex, or one account's name; an account's line wins)\n")
+                "an agent, claude/codex/agy, or one account's name; an account's line wins)\n")
 FORGOTTEN = HOME / "forgotten"
 PRESETS_SEED = [("yolo", "claude", "--dangerously-skip-permissions"),
                 ("plan", "claude", "--permission-mode plan"),
-                ("yolo", "codex", "--dangerously-bypass-approvals-and-sandbox")]
+                ("yolo", "codex", "--dangerously-bypass-approvals-and-sandbox"),
+                ("yolo", "agy", "--dangerously-skip-permissions"),
+                ("plan", "agy", "--mode plan")]
 
 
 def private():
@@ -71,9 +76,22 @@ def init():
         if "codex" not in agents().values():
             name = "codex" if "codex" not in accounts() else "codex1"
             add_account(name, AGENT_DIR["codex"], "codex")
+    if not state("agy_seen") and (shutil.which("agy") or Path(AGENT_DIR["agy"]).expanduser().is_dir()):
+        set_state("agy_seen", "1")
+        if "agy" not in agents().values():
+            name = "agy"
+            while name in accounts():
+                name += "1"
+            add_account(name, AGENT_DIR["agy"], "agy")
     if not PRESETS.exists():
         PRESETS.write_text(PRESETS_HEAD + "".join(
             f"{n}\t{a}\t{f}\n" for n, a, f in PRESETS_SEED))
+    if not state("agy_presets"):
+        existing = {(n, a) for n, a, _ in _presets()}
+        for n, a, f in PRESETS_SEED:
+            if a == "agy" and (n, a) not in existing:
+                set_preset(n, a, f)
+        set_state("agy_presets", "1")
     if not CONFIG.exists():
         CONFIG.write_text("# scl settings, key=value\n"
                           + "".join(f"# {k}={v}\n" for k, v in DEFAULTS.items()))
@@ -399,7 +417,7 @@ def update(id_, **kw):
 def remove(id_):
     with _lock():
         _write([r for r in _read() if r["id"] != id_])
-    for f in (STATUS / id_, STATUS / f"{id_}.hooked"):
+    for f in (STATUS / id_, STATUS / f"{id_}.hooked", STATUS / f"{id_}.pending"):
         try:
             f.unlink()
         except OSError:
@@ -422,11 +440,72 @@ def hooked(id_, on=None):
 # statuses: idle | working | waiting (agent asked something) | done (finished,
 # not looked at yet)
 
-def set_status(id_, status, src="hook", msg=""):
+@contextmanager
+def _status_lock():
+    # Hooks, panels and remote acknowledgements can write at the same time.
     STATUS.mkdir(parents=True, exist_ok=True)
+    with open(STATUS / ".lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _write_status(id_, status, ts, src, msg):
     tmp = STATUS / f".{id_}.{os.getpid()}"
-    tmp.write_text(f"{status}\t{time.time():.2f}\t{src}\t{clean(msg)[:200]}")
+    tmp.write_text(f"{status}\t{ts:.6f}\t{src}\t{clean(msg)[:200]}")
     os.replace(tmp, STATUS / id_)
+
+
+def set_status(id_, status, src="hook", msg="", ts=None):
+    with _status_lock():
+        if ts is None:
+            # Each event needs its own timestamp, even within one clock tick.
+            ts = max(time.time(), get_status(id_)["ts"] + 0.000001)
+        _write_status(id_, status, ts, src, msg)
+
+
+def mark_seen(id_, ts, pending=False):
+    """Acknowledge only the completion actually viewed, never a newer event.
+
+    Remote proxies also keep a durable outgoing receipt so quitting the panel
+    or a lost connection cannot forget the visit before the owner receives it.
+    """
+    with _status_lock():
+        st = get_status(id_)
+        if st["status"] != "done" or st["ts"] != ts:
+            return False
+        if pending:
+            tmp = STATUS / f".{id_}.pending.{os.getpid()}"
+            tmp.write_text(f"{ts:.6f}")
+            os.replace(tmp, STATUS / f"{id_}.pending")
+        _write_status(id_, "idle", ts, "seen", "")
+        return True
+
+
+def report_state(id_, status, src):
+    """Observe a full agent state without re-notifying on repeated idle reports."""
+    with _status_lock():
+        st = get_status(id_)
+        if status == "idle":
+            if st["status"] not in ("working", "waiting"):
+                return
+            status = "done"
+        if status != st["status"]:
+            ts = max(time.time(), st["ts"] + 0.000001)
+            _write_status(id_, status, ts, src, "")
+
+
+def pending_seen(id_):
+    try:
+        ts = float((STATUS / f"{id_}.pending").read_text())
+        return ts if math.isfinite(ts) and ts >= 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def clear_pending_seen(id_, ts):
+    with _status_lock():
+        if pending_seen(id_) == ts:
+            (STATUS / f"{id_}.pending").unlink()
 
 
 def get_status(id_):

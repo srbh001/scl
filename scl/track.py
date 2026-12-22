@@ -23,7 +23,7 @@ RE_LIMIT = re.compile(
     r"hit your (\w+ )?limit|usage limit reached|limit reached\s*\S?\s*resets"
     r"|out of extra usage|limit will reset|reached your usage limit", re.I)
 SHELLS = ("bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu")
-AGENT_CMDS = ("claude", "codex")
+AGENT_CMDS = store.AGENTS
 
 
 def dialog(text):
@@ -124,7 +124,7 @@ def clean_title(t, cwd=""):
     folder = os.path.basename(cwd.rstrip("/"))
     if folder and t.endswith(" | " + folder):  # Codex: "<title> | <folder>"
         t = t[:-len(folder) - 3].strip()
-    if (not t or t.lower() in ("claude", "claude code", "codex", "openai codex")
+    if (not t or t.lower() in ("claude", "claude code", "codex", "openai codex", "agy", "antigravity")
             or t == socket.gethostname() or t == folder):
         return ""
     return t
