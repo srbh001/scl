@@ -2,7 +2,7 @@
 
 The files in tests/screens are what the agents really drew (Claude Code
 2.1.353, Codex 0.170), except prose_not_a_question.txt and limit.txt, which
-are written by hand, and codex_*_tall.txt, which keep the layout Codex 0.179
+are written by hand, and codex_*_tall.txt and agy_*.txt, which keep the layout Codex 0.179 and AGY 1.6
 draws (busy line above a tip, the composer and a wrapped model line) with
 the chat text replaced. When an agent changes its UI and a bullet stops working,
 save the new screen there (tmux capture-pane -p) and add it below.
@@ -28,15 +28,17 @@ EXPECT = {
     "codex_idle": None,
     "codex_working_tall": "working",   # busy line 8+ lines up (Codex 0.179)
     "codex_idle_tall": None,           # finished; prose says "esc to interrupt"
+    "agy_working": "working",          # braille spinner line, 14 lines up (AGY 1.6)
+    "agy_idle": None,
     "prose_not_a_question": None,
     "limit": None,
 }
 
 
 def bottom(name):
-    """The screen as scl captures it: non-empty lines, the last 18."""
+    """The screen as scl captures it: non-empty lines, the last 30."""
     lines = (SCREENS / f"{name}.txt").read_text().splitlines()
-    return "\n".join([l for l in lines if l.strip()][-18:])
+    return "\n".join([l for l in lines if l.strip()][-30:])
 
 
 class Screens(unittest.TestCase):

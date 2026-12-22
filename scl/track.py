@@ -17,6 +17,10 @@ RE_WORKING = re.compile(r"esc to interrupt|ctrl\+c to interrupt", re.I)
 # up: Codex 0.179 draws a tip, the composer and a wrapped model line under it.
 RE_BUSY_LINE = re.compile(
     r"\(\s*(?:\d+[hms]\s*)+[•·][^()\n]*\b(?:esc|ctrl\+c) to interrupt\)", re.I)
+# AGY (1.6) says neither: its busy line starts with a braille spinner frame,
+# "⣽ 7/8 steps · Generating...", with its plan list, the prompt box and a
+# background-task row drawn underneath, so it can sit far up the screen.
+RE_SPINNER = re.compile(r"^\s*[\u2801-\u28ff] +\S", re.M)
 # A question box is told by its shape, not its words: a cursor on one of the
 # choices, and the key hints underneath. Both are needed, so neither a typed
 # "❯ 1. foo" nor a reply saying "esc to cancel" looks like one.
@@ -52,7 +56,8 @@ def seen(text):
     if dialog(text):
         return "waiting"
     lines = text.splitlines()
-    if RE_WORKING.search("\n".join(lines[-8:])) or RE_BUSY_LINE.search("\n".join(lines[-16:])):
+    if RE_WORKING.search("\n".join(lines[-8:])) or RE_BUSY_LINE.search("\n".join(lines[-16:])) \
+            or RE_SPINNER.search(text):
         return "working"
     return None
 

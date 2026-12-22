@@ -190,7 +190,7 @@ def wopt(win, name):
     return tmux("show-options", "-wqv", "-t", win, name)
 
 
-def capture_many(pane_ids, lines=18):
+def capture_many(pane_ids, lines=30):
     """Bottom of each pane's screen, in one tmux call. {pane: text}"""
     if not pane_ids:
         return {}
