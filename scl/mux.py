@@ -64,6 +64,26 @@ def write_conf():
     lead = cfg["leader"]
     width = cfg["sidebar_width"]
     extra = store.HOME / "tmux.extra.conf"
+    # The outer quote is for tmux's config parser. q: escapes each clicked
+    # value for the shell later, when the mouse event supplies the formats.
+    open_link = shlex.join(["env", f"SCL_HOME={store.HOME}", f"SCL_SOCKET={SOCK}",
+                            f"SCL_SSH={remote.SSH}", SCL_BIN, "_open-link"]).replace("#", "##")
+    for flag, field in (("pane", "pane_id"), ("client", "client_name"),
+                        ("word", "mouse_word"), ("line", "mouse_line"),
+                        ("hyperlink", "mouse_hyperlink"), ("x", "mouse_x"), ("left", "pane_left")):
+        open_link += f" --{flag}=#{{q:{field}}}"
+    link_binding = shlex.quote(open_link)
+    link_keys = []
+    for table in ("root", "copy-mode-vi", "copy-mode"):
+        for key in ("C-MouseDown1Pane", "C-DoubleClick1Pane", "C-TripleClick1Pane"):
+            binding = f"bind-key -T {table} {key} run-shell -b -t = {link_binding}"
+            if key != "C-MouseDown1Pane":
+                # Since 3.5, tmux also emits MouseDown for double/triple clicks.
+                binding = ("if-shell -F '#{<:#{version},3.5}' { " + binding
+                           + f" }} {{ unbind-key -q -T {table} {key} }}")
+            link_keys.append(binding)
+        link_keys.append(f"bind-key -T {table} C-MouseUp1Pane run-shell -b ':'")
+    link_keys = "\n".join(link_keys)
     copy_cmd = ""
     for tool in ("pbcopy", "wl-copy", "xclip -selection clipboard", "xsel -ib"):
         if shutil.which(tool.split()[0]) and (
@@ -92,12 +112,15 @@ set -g set-titles-string "scl - #{{pane_title}}"
 # through the terminal (OSC 52) otherwise, which also works for remote chats.
 set -s set-clipboard on
 set -as terminal-features ",*:clipboard"
+if-shell -F '#{{>=:#{{version}},3.4}}' 'set -as terminal-features ",*:hyperlinks"'
 {copy_cmd}set -g mode-keys vi
 set -g mode-style "fg=default,bg=colour8"
 bind-key -T copy-mode-vi v send-keys -X begin-selection
 bind-key -T copy-mode-vi y send-keys -X copy-pipe-and-cancel
 bind-key -T copy-mode-vi Enter send-keys -X copy-pipe-and-cancel
 bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel
+# Ctrl-click is handled on the panel machine, including for SSH-backed panes.
+{link_keys}
 set-hook -g client-resized "resize-pane -t '{{left}}' -x {width}"
 
 # leader w / leader leader : jump between side panel and chat

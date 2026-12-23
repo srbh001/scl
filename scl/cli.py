@@ -748,6 +748,21 @@ def cmd_receive_image(a):
         return 1
 
 
+def cmd_read_file(a):
+    from . import links
+    try:
+        links.send_file(a.id, a.path, sys.stdout.buffer)
+        return 0
+    except (links.LinkError, OSError, ValueError) as e:
+        print(f"scl: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_open_link(a):
+    from . import links
+    return links.open_click(a)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="scl", description="Side panel for many agent chats.")
@@ -835,6 +850,16 @@ def main(argv=None):
     s = sub.add_parser("_receive-image")
     s.add_argument("id")
     s.set_defaults(fn=cmd_receive_image)
+    s = sub.add_parser("_read-file")
+    s.add_argument("id")
+    s.add_argument("path")
+    s.set_defaults(fn=cmd_read_file)
+    s = sub.add_parser("_open-link")
+    for name in ("pane", "client", "word", "line", "hyperlink"):
+        s.add_argument("--" + name, default="")
+    s.add_argument("--x", type=int, default=0)
+    s.add_argument("--left", type=int, default=0)
+    s.set_defaults(fn=cmd_open_link)
     for name, fn, extra in (("attach", cmd_attach, ()), ("close", cmd_close, ()),
                             ("switch", cmd_switch, ("account",))):
         s = sub.add_parser(name)

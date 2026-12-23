@@ -8,11 +8,12 @@ between them.
 
 - Both machines run the same scl. The remote keeps its own tmux server, its own
   Claude logins, its own hooks and its own `~/.scl/sessions.tsv`.
-- The local side never reads the remote's files. It runs `scl` commands on the
-  remote over ssh and reads their output.
+- The local side runs `scl` commands over SSH and reads their output. Remote
+  SCL resolves and reads requested files using your remote login.
 - SCL copies its own code at setup and update. Explicit clipboard image
-  attachments are uploaded to the owning machine. No credentials, conversations
-  or project files move.
+  attachments are uploaded to the owning machine. Ctrl-clicking a remote file
+  downloads it to the panel machine. Agent credentials and conversation history
+  are not synchronized.
 - There is no daemon and no open port. Everything rides on ssh, so access is
   whatever your ssh access already is.
 
@@ -53,6 +54,7 @@ that wins.
 | --- | --- | --- | --- |
 | `scl dump` | every 3 seconds | tidies its own records (see below) | the chat list |
 | `scl new -d DIR [-a ACCOUNT] [--shell]` | `n`, `N`, `R`, `t` | starts a chat in `DIR` | the new chat id |
+| `scl _read-file ID -- PATH` | Ctrl-clicking a remote file | reads a regular file relative to the owning chat | one JSON header line (`name`, `size`), then exactly `size` bytes |
 | `scl _receive-image ID` | image attachment | saves PNG bytes from stdin and pastes the saved path into the running agent | JSON with owner `id` and absolute `path` |
 | `scl attach ID` | opening a chat | shows that chat in the ssh terminal | the live screen |
 | `scl switch ID ACCOUNT` | `a` | restarts the chat under another of the remote's logins | nothing, or an error |
@@ -62,6 +64,19 @@ that wins.
 
 Arguments are shell-quoted by the local side. A non-zero exit code means the
 request failed, and the last line of stderr is shown in the panel.
+
+## Opening remote files (`scl _read-file ID -- PATH`)
+
+The local panel sends the owning chat ID and the clicked path over SSH. The
+receiver resolves relative paths against that chat's current directory, refuses
+non-regular files, and limits the transfer to 100 MiB. It writes a JSON header
+with the filename and byte count, followed by the file's bytes. No shell command
+from the chat output is evaluated.
+
+The local side checks the header and byte count, writes a private temporary file,
+and publishes it in Downloads only after a successful transfer. Filenames are
+reduced to a single path component; existing files are never overwritten. Text
+documents open in the local default app; PDFs and images remain in Downloads.
 
 ## Image attachments (`scl _receive-image ID`)
 
@@ -139,8 +154,9 @@ If the connection drops, the chat is unaffected; opening it again reattaches.
 - The local side treats replies as untrusted data. Chat ids must be six hex
   digits, statuses must be one of the four above, account names must match the
   name pattern, text is cut to 200 characters and stripped of control
-  characters, and at most 400 lines are read. No field of a reply is used to
-  build a command that runs locally.
+  characters, and at most 400 lines are read. Download filenames are reduced
+  to a single path component. Files explicitly clicked by the user are handed
+  to the default app as literal arguments, never evaluated as shell commands.
 - While attached, the remote draws inside that one pane, as in any ssh session.
 
 ## Versions

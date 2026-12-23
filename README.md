@@ -33,6 +33,9 @@ The sidebar groups chats by machine and folder. Click a heading or press Enter
 on it to fold it. Use `j`/`k`, arrow keys, or the mouse to browse; Enter opens a
 chat. Press `!` for an activity view, with chats needing your attention first.
 
+**Ctrl-click** a link or file to open it on your laptop; PDFs and images go to
+Downloads. [iTerm2 setup](docs/GUIDE.md#opening-links-and-files).
+
 Inside a chat, shortcuts start with **Ctrl-w**, followed by the next key.
 
 | Action | In the sidebar | Inside a chat |

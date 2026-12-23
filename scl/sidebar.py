@@ -16,6 +16,7 @@ from . import attachments, mux, navigation, popup, remote, render, store, theme,
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 HELP = """\
 Chats
+  ctrl-click  open link; download PDF/image
   j k / ↑ ↓   move (wheel too)
   enter       open the chat and go to it
   space       open it, stay in the panel

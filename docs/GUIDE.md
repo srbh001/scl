@@ -169,8 +169,9 @@ SCL normally syncs its code to connected machines when their versions differ.
 Set `auto_update=off` to disable that background sync; `scl update` still
 updates the local checkout and connected machines explicitly.
 
-Credentials and conversations stay on their machines. Image attachments are
-uploaded when requested. See the [remote protocol](PROTOCOL.md) for details.
+Agent credentials stay on their machines. Images are uploaded when attached;
+files are downloaded when you Ctrl-click them. See the
+[remote protocol](PROTOCOL.md) for details.
 
 ## Copy, paste, and images
 
@@ -184,6 +185,29 @@ while dragging. That selection can span both panes.
 If remote text copying doesn't work in iTerm2, enable **Settings → General →
 Selection → Applications in terminal may access clipboard**. Remote copying
 uses OSC 52, which Apple Terminal.app doesn't support.
+
+### Opening links and files
+
+**Ctrl-click** a link or file path inside a chat. Web pages open in your browser;
+Markdown and text documents open in your default app. PDFs and images are saved
+to `~/Downloads`. Remote files are fetched from the clicked chat's machine first.
+Text documents fetched from a remote are local copies: editing one doesn't
+change the original on the server.
+
+In iTerm2, enable **Report ctrl-click to apps instead of opening menu**, and keep
+**Profiles → Terminal → Report mouse clicks & drags** enabled.
+See [iTerm2's mouse settings](https://iterm2.com/help/).
+
+Run SCL on your laptop so it can open your apps and save files there. Use
+`scl remote add` for remote files; SCL can't resolve files inside a plain SSH tab.
+Visible paths and Markdown links work with tmux 3.2+. Links whose destination is
+hidden behind a label need tmux 3.4+ on the laptop and any remote involved.
+
+Relative paths use the chat's working directory. File citations such as
+`notes.md:42` open the file; the default app chooses the starting position.
+Downloads run in the background, have a 100 MiB limit, and never replace an
+existing file. A duplicate gets a numbered name such as `report (1).pdf`.
+Set `SCL_DOWNLOAD_DIR` before starting SCL to choose a different download folder.
 
 ### Images
 
