@@ -102,29 +102,84 @@ class Box:
                 return "\x1b"
 
 
+def _word_left(buf, pos):
+    while pos and buf[pos - 1] == " ":
+        pos -= 1
+    while pos and buf[pos - 1] != " ":
+        pos -= 1
+    return pos
+
+
+def _word_right(buf, pos):
+    while pos < len(buf) and buf[pos] == " ":
+        pos += 1
+    while pos < len(buf) and buf[pos] != " ":
+        pos += 1
+    return pos
+
+
+def edit(buf, pos, k):
+    """One key of line editing. Returns the new (text, cursor)."""
+    pos = max(0, min(pos, len(buf)))
+    name = b""
+    if isinstance(k, int):
+        try:
+            name = curses.keyname(k)
+        except (curses.error, ValueError):
+            pass
+    if k in (curses.KEY_LEFT, "\x02"):
+        pos = max(0, pos - 1)
+    elif k in (curses.KEY_RIGHT, "\x06"):
+        pos = min(len(buf), pos + 1)
+    elif k in (curses.KEY_HOME, "\x01", curses.KEY_UP):
+        pos = 0
+    elif k in (curses.KEY_END, "\x05", curses.KEY_DOWN):
+        pos = len(buf)
+    elif name in (b"kLFT5", b"kLFT3", b"kLFT4"):  # ctrl/alt + left: a word back
+        pos = _word_left(buf, pos)
+    elif name in (b"kRIT5", b"kRIT3", b"kRIT4"):
+        pos = _word_right(buf, pos)
+    elif k in BACK:
+        buf, pos = buf[:max(0, pos - 1)] + buf[pos:], max(0, pos - 1)
+    elif k in (curses.KEY_DC, "\x04"):
+        buf = buf[:pos] + buf[pos + 1:]
+    elif k == "\x15":  # ctrl-u: everything before the cursor
+        buf, pos = buf[pos:], 0
+    elif k == "\x0b":  # ctrl-k: everything after it
+        buf = buf[:pos]
+    elif k == "\x17":  # ctrl-w: the word before the cursor
+        at = _word_left(buf, pos)
+        buf, pos = buf[:at] + buf[pos:], at
+    elif isinstance(k, str) and k.isprintable():
+        buf, pos = buf[:pos] + k + buf[pos:], pos + len(k)
+    return buf, pos
+
+
+def shown(buf, pos, room):
+    """The text with a cursor mark in it, cut to `room` cells around the
+    cursor when it is too long."""
+    text = buf[:pos] + "▏" + buf[pos:]
+    start = 0
+    while render.width(text[start:pos + 1]) > room and start < pos:
+        start += 1
+    return render.clip(text[start:], room)
+
+
 class Input(Box):
     def run(self, initial):
-        buf = initial
+        buf, pos = initial, len(initial)
         while True:
             y, x, h, w = self.frame()
             row = y + (h - 1) // 2
             self.put(row, x, "❯", theme.c("cyan", "float") | curses.A_BOLD)
-            self.put(row, x + 2, (buf + "▏")[-(w - 3):], theme.c("fg", "float"))
+            self.put(row, x + 2, shown(buf, pos, w - 3), theme.c("fg", "float"))
             self.paint()
             k = self.key()
             if k == "\x1b":
                 return None
             if k in ENTER:
                 return buf
-            if k in BACK:
-                buf = buf[:-1]
-            elif k == "\x15":
-                buf = ""
-            elif k == "\x17":  # ctrl-w: drop the last word
-                buf = buf.rstrip().rpartition(" ")[0]
-                buf += " " if buf else ""
-            elif isinstance(k, str) and k.isprintable():
-                buf += k
+            buf, pos = edit(buf, pos, k)
 
 
 class Menu(Box):

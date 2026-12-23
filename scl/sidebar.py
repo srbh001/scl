@@ -917,6 +917,7 @@ class Sidebar:
                     on_done(res[1].strip())
                 return
         self.mode, self.prompt, self.buf = "input", prompt, initial
+        self.pos = len(initial)
         self.on_done, self.live = on_done, live
 
     def pick(self, title, items, on_pick, start=0, width=44, multi=False):
@@ -1100,12 +1101,7 @@ class Sidebar:
             if self.live:
                 self.on_done("")
         else:
-            if k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
-                self.buf = self.buf[:-1]
-            elif k == "\x15":
-                self.buf = ""
-            elif isinstance(k, str) and k.isprintable():
-                self.buf += k
+            self.buf, self.pos = popup.edit(self.buf, getattr(self, "pos", len(self.buf)), k)
             if self.live:
                 self.on_done(self.buf)
 
@@ -1533,7 +1529,7 @@ class Sidebar:
             self.put(h - 2, 0, " " * w)
             x = self.put(h - 2, 1, self.prompt, theme.c("cyan"))
             if self.mode == "input":
-                self.put(h - 2, x, render.clip(self.buf + "▏", w - x - 1), theme.c("fg"))
+                self.put(h - 2, x, popup.shown(self.buf, getattr(self, "pos", len(self.buf)), w - x - 1), theme.c("fg"))
         self.frame.flush()
 
     def loop(self):

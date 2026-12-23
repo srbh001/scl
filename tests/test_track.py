@@ -82,3 +82,34 @@ class Screens(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LineEditing(unittest.TestCase):
+    def test_cursor_moves_without_deleting(self):
+        import curses
+        from scl import popup
+        buf, pos = "fix the bug", 11
+        for k in (curses.KEY_LEFT,) * 3:
+            buf, pos = popup.edit(buf, pos, k)
+        self.assertEqual((buf, pos), ("fix the bug", 8))
+        buf, pos = popup.edit(buf, pos, "X")
+        self.assertEqual((buf, pos), ("fix the Xbug", 9))
+        buf, pos = popup.edit(buf, pos, curses.KEY_BACKSPACE)
+        buf, pos = popup.edit(buf, pos, curses.KEY_DC)
+        self.assertEqual((buf, pos), ("fix the ug", 8))
+        buf, pos = popup.edit(buf, pos, "\x17")          # ctrl-w
+        self.assertEqual((buf, pos), ("fix ug", 4))
+        buf, pos = popup.edit(buf, pos, curses.KEY_HOME)
+        buf, pos = popup.edit(buf, pos, curses.KEY_LEFT)  # stays at the start
+        self.assertEqual(pos, 0)
+        buf, pos = popup.edit(buf, pos, curses.KEY_END)
+        self.assertEqual(pos, 6)
+        self.assertEqual(popup.edit("abc def", 3, "\x0b"), ("abc", 3))
+        self.assertEqual(popup.edit("abc def", 3, "\x15"), (" def", 0))
+
+    def test_long_text_keeps_the_cursor_in_view(self):
+        from scl import popup
+        text = "x" * 50
+        self.assertIn("▏", popup.shown(text, 50, 20))
+        self.assertTrue(popup.shown(text, 0, 20).startswith("▏"))
+        self.assertIn("▏", popup.shown(text, 25, 20))
