@@ -49,7 +49,7 @@ def dialog(text):
 
 
 RE_SGR = re.compile(r"\x1b\[[0-9;:]*m")
-RE_PROMPT = re.compile(r"^[❯›][ \xa0]")
+RE_PROMPT = re.compile(r"^[❯›](?:[ \xa0]|$)")  # bare when only spaces were typed
 
 
 def _prompt_line(plain):

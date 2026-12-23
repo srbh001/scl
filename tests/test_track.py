@@ -60,7 +60,9 @@ class Screens(unittest.TestCase):
         # plain; the hint in an empty prompt is dim.
         want = {"claude_hint": False, "claude_typed": True, "claude_sent_empty": False,
                 "claude_sent_typed": True, "codex_hint": False, "codex_typed": True,
-                "codex_cleared": False}
+                "codex_cleared": False,
+                "claude_spaces": False,   # only spaces typed
+                "codex_spaces": False}    # the same, under a menu with its own ›
         files = {p.stem: p for p in (SCREENS.parent / "drafts").glob("*.ansi")}
         self.assertEqual(set(files), set(want))
         for name, typed in want.items():
