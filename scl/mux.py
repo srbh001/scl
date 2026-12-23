@@ -16,7 +16,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from . import remote, store
+from . import remote, store, track
 
 SOCK = os.environ.get("SCL_SOCKET", "scl")
 SCL_BIN = str(Path(__file__).resolve().parent.parent / "bin" / "scl")
@@ -219,7 +219,15 @@ def wopt(win, name):
     return tmux("show-options", "-wqv", "-t", win, name)
 
 
-def capture_many(pane_ids, lines=30):
+def drafts(shots):
+    """Of the captured panes {pane: text}, those with unsent text in the
+    agent's prompt. Only the few that look like it are captured again, with
+    colours, to tell typed text from a hint."""
+    maybe = [p for p, text in shots.items() if track.maybe_draft(text)]
+    return {p for p, raw in capture_many(maybe, colours=True).items() if track.draft(raw)}
+
+
+def capture_many(pane_ids, lines=30, colours=False):
     """Bottom of each pane's screen, in one tmux call. {pane: text}"""
     if not pane_ids:
         return {}
@@ -227,7 +235,8 @@ def capture_many(pane_ids, lines=30):
     args, mark = [], f"<<<SCL {secrets.token_hex(8)} "
     marks = {f"{mark}{i}>>>": p for i, p in enumerate(pane_ids)}
     for m, p in marks.items():  # index, not id: "%5" is a format here
-        args += ["display-message", "-p", m, ";", "capture-pane", "-p", "-t", p, ";"]
+        args += ["display-message", "-p", m, ";", "capture-pane", "-p", *(["-e"] if colours else []),
+                 "-t", p, ";"]
     out, cur = {}, None
     for line in tmux(*args[:-1]).splitlines():
         if line in marks:
@@ -237,7 +246,7 @@ def capture_many(pane_ids, lines=30):
             out[cur].append(line)
     res = {}
     for p, ls in out.items():
-        ls = [l for l in ls if l.strip()]
+        ls = [l for l in ls if track.RE_SGR.sub("", l).strip()]
         res[p] = "\n".join(ls[-lines:])
     return res
 

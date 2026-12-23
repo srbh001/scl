@@ -35,6 +35,7 @@ class IsolatedStore(unittest.TestCase):
         self.s.cfg = {"ask_flags": "off", "auto_update": "off", "leader": "C-w"}
         self.s.rerr, self.s.raccts, self.s.ragents = {}, {}, {}
         self.s.rts, self.s.rlimit, self.s.rfg = {}, set(), {}
+        self.s.draft, self.s.rdraft = set(), set()
         self.s.sync_wake = threading.Event()
         self.s.status, self.s.seen_at, self.s.miss, self.s.fg = {}, {}, {}, {}
         self.s.pushed = set()

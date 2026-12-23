@@ -55,6 +55,21 @@ class Screens(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(track.limit(bottom(name)), name == "limit")
 
+    def test_drafts(self):
+        # tests/drafts: real screens with their colour codes. Typed text is
+        # plain; the hint in an empty prompt is dim.
+        want = {"claude_hint": False, "claude_typed": True, "claude_sent_empty": False,
+                "claude_sent_typed": True, "codex_hint": False, "codex_typed": True,
+                "codex_cleared": False}
+        files = {p.stem: p for p in (SCREENS.parent / "drafts").glob("*.ansi")}
+        self.assertEqual(set(files), set(want))
+        for name, typed in want.items():
+            with self.subTest(name):
+                raw = files[name].read_text()
+                self.assertEqual(track.draft(raw), typed)
+                if typed:  # the cheap first look must not miss it
+                    self.assertTrue(track.maybe_draft(track.RE_SGR.sub("", raw)))
+
     def test_titles(self):
         self.assertEqual(track.clean_title("✳ Fix the login bug"), "Fix the login bug")
         self.assertEqual(track.clean_title("✳ Claude Code"), "")

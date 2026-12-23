@@ -550,6 +550,7 @@ def cmd_dump(a):
         else:
             live.append((r, p))
     shots = mux.capture_many([p["pane"] for _, p in live])
+    typed = mux.drafts(shots)
     for r, p in live:
         text = shots.get(p["pane"], "")
         st = store.get_status(r["id"])
@@ -575,7 +576,8 @@ def cmd_dump(a):
                          store.clean(r["title"]), r["cwd"], st["status"],
                          f"{st['ts']:.6f}",
                          "1" if seen != "working" and track.limit(text) else "0",
-                         track.agent_in(r, p) or ""]))  # agent typed into a terminal
+                         track.agent_in(r, p) or "",  # agent typed into a terminal
+                         "1" if p["pane"] in typed and r["kind"] in store.AGENTS else "0"]))
     if up:  # viewers whose ssh connection died
         fmt = "#{session_name}\t#{session_attached}\t#{session_created}"
         for line in mux.tmux("list-sessions", "-F", fmt).splitlines():

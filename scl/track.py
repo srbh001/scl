@@ -48,6 +48,62 @@ def dialog(text):
     return bool(RE_YESNO.search("\n".join(lines[-4:])))
 
 
+RE_SGR = re.compile(r"\x1b\[[0-9;:]*m")
+RE_PROMPT = re.compile(r"^[❯›][ \xa0]")
+
+
+def _prompt_line(plain):
+    """Index of the agent's input line among these non-empty screen lines,
+    if it has text on it."""
+    at = next((n for n in range(len(plain) - 1, -1, -1) if RE_PROMPT.match(plain[n])), None)
+    if at is None or not plain[at][1:].strip():
+        return None
+    if plain[at][0] == "❯" and not (at and plain[at - 1].lstrip().startswith("─")):
+        return None  # Claude's box sits under a rule; this is an old message
+    if plain[at][0] == "›" and at < len(plain) - 6:
+        return None
+    return at
+
+
+def maybe_draft(text):
+    """Cheap test on the plain screen: is there text on the input line?
+    draft() then needs the same screen with its colours, to tell typed text
+    from the hint an empty prompt shows."""
+    return _prompt_line([l for l in text.splitlines() if l.strip()]) is not None and not dialog(text)
+
+
+def _dim(codes):
+    """Whether text is dim after these colour codes."""
+    dim = False
+    for code in codes:
+        ps = code[2:-1].replace(":", ";").split(";")
+        n = 0
+        while n < len(ps):
+            if ps[n] in ("38", "48", "58"):  # a colour: skip its numbers
+                n += 3 if ps[n + 1:n + 2] == ["5"] else 5
+                continue
+            if ps[n] in ("", "0", "22"):
+                dim = False
+            elif ps[n] == "2":
+                dim = True
+            n += 1
+    return dim
+
+
+def draft(raw):
+    """Text typed into the agent's prompt and not sent. `raw` is the screen
+    with its colour codes: the hint an empty prompt shows ("Try ...",
+    "Ask Codex to do anything") is dim, typed text is not."""
+    lines = [l for l in raw.splitlines() if RE_SGR.sub("", l).strip()]
+    plain = [RE_SGR.sub("", l) for l in lines]
+    at = _prompt_line(plain)
+    if at is None or dialog("\n".join(plain)):
+        return False
+    after = lines[at].split(plain[at][0], 1)[1]
+    lead = re.match(r"(?:\x1b\[[0-9;:]*m|[ \xa0])*", after).group(0)
+    return not _dim(RE_SGR.findall(lead))
+
+
 def seen(text):
     """waiting / working / None from the bottom of a screen. An agent's
     status line and question box sit at the very bottom, so older text

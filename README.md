@@ -52,6 +52,8 @@ Inside a chat, shortcuts start with **Ctrl-w**, followed by the next key.
 
 Press **`?`** in the sidebar for all shortcuts. Finished chats stay marked unread
 until you visit them; they won't notify you again for the same completion.
+A chat where you typed something and left without sending it shows
+**✎ draft** until you send or clear it.
 
 ## Connect another machine
 

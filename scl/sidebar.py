@@ -106,6 +106,7 @@ class Sidebar:
         self.miss = {}
         self.fg = {}  # id -> agent running by hand in a terminal tab
         self.rfg = {}  # the same for terminals on remotes
+        self.draft, self.rdraft = set(), set()  # chats with unsent text typed in
         self.seen_at = {}  # id -> time of last status change
         self.sel = None
         self.vanchor = None  # where a visual (v) selection started
@@ -186,6 +187,9 @@ class Sidebar:
             else:
                 live.append((r, p))
         shots = mux.capture_many([p["pane"] for _, p in live])
+        typed = mux.drafts(shots)
+        self.draft = {r["id"] for r, p in live if p["pane"] in typed
+                      and r["kind"] in store.AGENTS}
         now = time.time()
         for r, p in live:
             id_, text = r["id"], shots.get(p["pane"], "")
@@ -331,6 +335,7 @@ class Sidebar:
                         status = "idle"
                     store.set_status(row["id"], status, "remote", ts=stamp)
                 (self.rlimit.add if lim == "1" else self.rlimit.discard)(row["id"])
+                (self.rdraft.add if f[11:12] == ["1"] else self.rdraft.discard)(row["id"])
                 self.rfg[row["id"]] = f[10] if len(f) > 10 and f[10] in store.AGENTS else ""
         for rid, row in local.items():
             # A truncated reply cannot prove an unlisted chat has closed.
@@ -1428,7 +1433,13 @@ class Sidebar:
                 word = navigation.STATUS[status]
                 right = w - render.width(word) - 2
                 who = row["project"] if self.activity else self.row_agent(row)
-                self.put(y, 5 + indent, render.clip(who, right - 6 - indent, True), T("soft", bg))
+                # text typed and left unsent in a chat you are not looking at
+                typed = (row["id"] != self.current and status != "closed"
+                         and row["id"] in (self.draft | self.rdraft))
+                left = right - (8 if typed else 0)
+                self.put(y, 5 + indent, render.clip(who, left - 6 - indent, True), T("soft", bg))
+                if typed and left > 5 + indent:
+                    self.put(y, left, "✎ draft", T("magenta", bg))
                 self.put(y, max(5 + indent, right), word, T(navigation.COLOUR[status], bg))
         if len(lines) > room and room > 1:
             thumb = max(1, room * room // len(lines))

@@ -104,7 +104,7 @@ Plain text, one record per line, fields separated by tabs:
 | --- | --- |
 | `V` | protocol version, then a fingerprint of the remote's scl code. A reply that does not start with `V` is treated as "unreachable". |
 | `A` | account name, then its agent (`claude` or `codex`); older remotes may omit the agent |
-| `S` | chat id, project, account, kind (`claude`, `codex` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message), agent typed by hand into a terminal (`claude`, `codex` or empty) |
+| `S` | chat id, project, account, kind (`claude`, `codex` or `shell`), title, folder, status, time the status last changed, limit flag (`1` if the screen shows a usage-limit message), agent typed by hand into a terminal (`claude`, `codex` or empty), draft flag (`1` if text is typed into the prompt and not sent) |
 
 The local panel asks which remote agent/account to use before starting an agent
 chat and passes that account explicitly with `-a`. If an older remote omits the

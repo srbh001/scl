@@ -61,6 +61,7 @@ def fixture(h=36, w=34):
     s.project, s.activity, s.history, s.filter = None, False, False, ''
     s.mode, s.msg, s.msg_until, s.vanchor = 'list', '', 0, None
     s.rerr, s.ragents, s.rfg, s.fg, s.seen_at = {}, {}, {}, {}, {}
+    s.draft, s.rdraft = set(), set()
     s.account, s.tick = 'personal-long-account', 0
     s.flag_names = {}
     s.view, s.status = [], {}
@@ -210,6 +211,17 @@ class Rendering(unittest.TestCase):
                 s.scr.writes.clear()
                 s.draw()
                 self.assertEqual(s.scr.writes, [])
+
+    def test_draft_marker_shows_for_other_chats_only(self):
+        with patch.object(theme, 'c', return_value=0):
+            for w in (34, 60):
+                s = fixture(36, w)
+                s.current = '1'
+                s.draft, s.rdraft = {'1', '2'}, {'4'}
+                s.draw()
+                lines = s.scr.text().splitlines()
+                marked = {s.hit[y] for y, line in enumerate(lines) if '✎ draft' in line}
+                self.assertEqual(marked, {'2', '4'})  # not the chat on screen
 
     def test_spinner_updates_only_working_title_rows(self):
         s = fixture()
